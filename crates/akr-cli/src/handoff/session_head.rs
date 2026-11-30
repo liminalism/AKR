@@ -15,7 +15,8 @@ use akr_core::diagnostics::{Diagnostic, FileId, Severity};
 use akr_core::freshness::ReviewQueue;
 use akr_core::json::Value;
 use akr_core::model::{Class, Kind, Ledger, LogicalKey, Record, Relation, RevisionId, State};
-use akr_core::resolve::{BuildInputs, ResolvedModel, Verdict};
+use akr_core::resolve::{CheckVerdict, Verdict, acceptance_verdicts};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 const DEFAULT_BUDGET: usize = 1_400;
@@ -32,12 +33,18 @@ pub struct Handoff {
     pub fallback_ledger: Option<Ledger>,
 }
 
-struct Snapshot {
-    ledger: Ledger,
+struct Snapshot<'a> {
+    /// Borrowed when it is the session's own ledger; owned only for the HEAD fallback.
+    ledger: Cow<'a, Ledger>,
     source_graph: String,
     origin: &'static str,
     excluded_diagnostics: usize,
     overlay: SemanticDelta,
+    /// The HEAD ledger's acceptance verdicts, for the fallback alone. Every other origin
+    /// is the session's ledger, whose verdicts the first model already holds:
+    /// [`acceptance_verdicts`] reads nothing but the ledger, and building a second
+    /// `ResolvedModel` to recompute them was ~180 ms of every `akr start` on SYS.
+    acceptance: Option<Vec<CheckVerdict>>,
 }
 
 /// The age at which an unkept scratch entry is worth mentioning, in days.
@@ -76,14 +83,16 @@ pub fn assemble(session: &Session, budget: Option<usize>) -> Result<Handoff, Env
         if current_errors == 0 {
             Snapshot {
                 overlay: change::delta(Some(&head_ledger), &session.ledger, &[]),
-                ledger: session.ledger.clone(),
+                ledger: Cow::Borrowed(&session.ledger),
                 source_graph: session.source_graph(),
                 origin: "working_tree",
                 excluded_diagnostics: 0,
+                acceptance: None,
             }
         } else if head_errors() == 0 {
             Snapshot {
-                ledger: head_ledger,
+                acceptance: Some(acceptance_verdicts(&head_ledger)),
+                ledger: Cow::Owned(head_ledger),
                 source_graph: head_graph,
                 origin: "head_fallback",
                 excluded_diagnostics: current_errors,
@@ -101,11 +110,12 @@ pub fn assemble(session: &Session, budget: Option<usize>) -> Result<Handoff, Env
         }
     } else if current_errors == 0 {
         Snapshot {
-            ledger: session.ledger.clone(),
+            ledger: Cow::Borrowed(&session.ledger),
             source_graph: session.source_graph(),
             origin: "working_tree_no_git",
             excluded_diagnostics: 0,
             overlay: SemanticDelta::default(),
+            acceptance: None,
         }
     } else {
         return Err(EnvError::new(
@@ -115,11 +125,10 @@ pub fn assemble(session: &Session, budget: Option<usize>) -> Result<Handoff, Env
         .help("run `akr check` and repair the ledger before starting work"));
     };
 
-    let inputs = BuildInputs {
-        commit: head.clone(),
-        ..BuildInputs::default()
-    };
-    let model = ResolvedModel::build(&snapshot.ledger, &inputs);
+    let acceptance = snapshot
+        .acceptance
+        .as_deref()
+        .unwrap_or(&current_model.acceptance);
     let queue = match (repository, head.as_ref()) {
         (Some(repository), Some(head)) => {
             akr_core::freshness::derive(&snapshot.ledger, repository, head, session.today)
@@ -146,7 +155,7 @@ pub fn assemble(session: &Session, budget: Option<usize>) -> Result<Handoff, Env
         .map(|commit| focus_records(&snapshot.ledger, &commit.work))
         .unwrap_or_default();
     let related = related_records(&snapshot.ledger, &focus, 3);
-    let attention = attention_records(&snapshot.ledger, &model, &queue);
+    let attention = attention_records(&snapshot.ledger, acceptance, &queue);
 
     let planning_omitted = planning.len().saturating_sub(item_limit);
     let related_limit = item_limit
@@ -408,7 +417,7 @@ pub fn assemble(session: &Session, budget: Option<usize>) -> Result<Handoff, Env
     Ok(Handoff {
         text,
         value,
-        fallback_ledger: (snapshot.origin == "head_fallback").then_some(snapshot.ledger),
+        fallback_ledger: (snapshot.origin == "head_fallback").then(|| snapshot.ledger.into_owned()),
     })
 }
 
@@ -537,7 +546,7 @@ fn related_records<'a>(ledger: &'a Ledger, focus: &[&Record], depth: usize) -> V
 
 fn attention_records(
     ledger: &Ledger,
-    model: &ResolvedModel<'_>,
+    acceptance: &[CheckVerdict],
     queue: &ReviewQueue,
 ) -> Vec<String> {
     let mut out = Vec::new();
@@ -559,7 +568,7 @@ fn attention_records(
             ));
         }
     }
-    for verdict in &model.acceptance {
+    for verdict in acceptance {
         if !verdict.verdict.is_satisfied()
             && ledger.get(&verdict.owner).is_some_and(Record::is_live)
         {
