@@ -452,11 +452,40 @@ fn a_corrupt_or_foreign_cache_entry_is_a_miss() {
 
     for (name, text) in entries(&warm) {
         let path = warm.join("cache").join("facts").join(&name);
-        // Truncated mid-entry, then from another tool version.
+        // Truncated mid-entry.
         std::fs::write(&path, &text[..text.len() / 2]).expect("truncate");
         assert_agree(&repo, &files, &warm, 1);
-        std::fs::write(&path, text.replacen("akr-facts 1", "akr-facts 0", 1)).expect("stamp");
-        assert_agree(&repo, &files, &warm, 2);
+        // Stamped by other code: the tool-version header entries used to carry, the
+        // other schema kind, another number of its own kind. Each is a miss, so the entry
+        // is recomputed and written back under its own header.
+        let (header, body) = text.split_once('\n').expect("a header line");
+        let kind = if name.starts_with("history-dag-") || name == "source-hits" {
+            "definition"
+        } else {
+            "git"
+        };
+        let other = if kind == "git" { "definition" } else { "git" };
+        let number: u32 = header
+            .strip_prefix(&format!("akr-facts {kind} "))
+            .and_then(|number| number.parse().ok())
+            .unwrap_or_else(|| panic!("{name} carries {header:?}, not its {kind} schema"));
+        for foreign in [
+            "akr-facts 1 0.8.1".to_owned(),
+            format!("akr-facts {other} {number}"),
+            format!("akr-facts {kind} {}", number + 1),
+            format!("akr-facts {kind} {}", number.saturating_sub(1)),
+        ] {
+            if foreign == header {
+                continue;
+            }
+            std::fs::write(&path, format!("{foreign}\n{body}")).expect("stamp");
+            assert_agree(&repo, &files, &warm, 2);
+            let rewritten = std::fs::read_to_string(&path).expect("entry");
+            assert!(
+                rewritten.starts_with(&format!("{header}\n")),
+                "{name}: {foreign}"
+            );
+        }
     }
     let _ = std::fs::remove_dir_all(&warm);
 }

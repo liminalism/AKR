@@ -1105,7 +1105,7 @@ impl Repository {
             Some(render_merge_diffs(diffs))
         });
         if let (Some(body), Some(cache)) = (body, &self.facts) {
-            cache.write(MERGE_DIFFS_ENTRY, &body);
+            cache.write(MERGE_DIFFS_ENTRY, crate::cache::Schema::Git, &body);
         }
         Ok(paths)
     }
@@ -1121,7 +1121,7 @@ impl Repository {
             return None;
         }
         let diffs = cache
-            .read(MERGE_DIFFS_ENTRY)
+            .read(MERGE_DIFFS_ENTRY, crate::cache::Schema::Git)
             .map(|body| parse_merge_diffs(&body))
             .unwrap_or_default();
         self.memo(|memo| memo.merge_diff_facts = Some(diffs.clone()));
@@ -1507,7 +1507,7 @@ impl Repository {
             return Ok(None);
         };
         let mut known = cache
-            .read(ENTRY)
+            .read(ENTRY, crate::cache::Schema::Git)
             .map(|text| Self::parse_touches(&text))
             .unwrap_or_default();
         let unseen: Vec<&String> = commits.iter().filter(|c| !known.contains_key(*c)).collect();
@@ -1549,7 +1549,7 @@ impl Repository {
                     body.push_str(&format!("\t{path}\n"));
                 }
             }
-            cache.write(ENTRY, &body);
+            cache.write(ENTRY, crate::cache::Schema::Git, &body);
         }
         let mut out = BTreeSet::new();
         for commit in &commits {
@@ -1664,7 +1664,7 @@ impl Repository {
             .and_then(|_| self.head().ok())
             .map(|head| format!("head {}", head.as_str()));
         if let (Some(cache), Some(head)) = (&self.facts, &head)
-            && let Some(body) = cache.read(ENTRY)
+            && let Some(body) = cache.read(ENTRY, crate::cache::Schema::Git)
             && let Some((first, rest)) = body.split_once('\n')
             && first == head
         {
@@ -1732,7 +1732,7 @@ impl Repository {
                     }
                 }
             });
-            cache.write(ENTRY, &body);
+            cache.write(ENTRY, crate::cache::Schema::Git, &body);
         }
     }
 
@@ -1773,7 +1773,7 @@ impl Repository {
             .and_then(|_| self.head().ok())
             .map(|head| format!("head {}", head.as_str()));
         if let (Some(cache), Some(head)) = (&self.facts, &head)
-            && let Some(body) = cache.read(ENTRY)
+            && let Some(body) = cache.read(ENTRY, crate::cache::Schema::Git)
             && let Some((first, rest)) = body.split_once('\n')
             && first == head
         {
@@ -1830,7 +1830,7 @@ impl Repository {
                     }
                 }
             });
-            cache.write(ENTRY, &body);
+            cache.write(ENTRY, crate::cache::Schema::Git, &body);
         }
     }
 
@@ -2102,7 +2102,7 @@ impl Repository {
         // needle -> present, for every needle answered against this fingerprint.
         let mut known: BTreeMap<String, bool> = BTreeMap::new();
         if let Some((cache, tree)) = &keyed
-            && let Some(body) = cache.read(ENTRY)
+            && let Some(body) = cache.read(ENTRY, crate::cache::Schema::Definition)
             && let Some((first, rest)) = body.split_once('\n')
             && first == tree
         {
@@ -2131,7 +2131,7 @@ impl Repository {
                     body.push_str(needle);
                     body.push('\n');
                 }
-                cache.write(ENTRY, &body);
+                cache.write(ENTRY, crate::cache::Schema::Definition, &body);
             }
         }
         Ok(needles
@@ -3769,7 +3769,11 @@ impl TimelinePlan {
             Some(base) => base.extended(&self.path, self.commits, self.parents, maps),
             None => Timeline::build(&self.path, self.commits, self.parents, maps),
         };
-        cache.write(&self.name, &timeline.render());
+        cache.write(
+            &self.name,
+            crate::cache::Schema::Definition,
+            &timeline.render(),
+        );
         timeline
     }
 }
@@ -3795,7 +3799,7 @@ fn plan_timeline(
         &crate::hash::sha256_hex(path.as_bytes())[..16]
     );
     let cached = cache
-        .read(&name)
+        .read(&name, crate::cache::Schema::Definition)
         .and_then(|text| Timeline::parse(&text, path));
     let (base, wanted) = match cached {
         Some(timeline) if timeline.commits == commits && timeline.parents == parents => {
@@ -4529,5 +4533,162 @@ mod tests {
         for workers in [0, 1, 2, 7, 64] {
             assert_eq!(parallel_map(&items, workers, square), expected, "{workers}");
         }
+    }
+
+    /// Every `DEFINITION_SCHEMA` there has been, oldest first, with the digest of the
+    /// definitional output under it (see [`definitional_digest`]). Append, never edit: a
+    /// line is how a later reader knows which output each schema number stood for.
+    const DEFINITION_GOLDEN: &[(u32, &str)] = &[(
+        1,
+        "e49e1875e4319e0e5aff6a29e6a498d87359876996022f79ed5f8ea4ec570c7a",
+    )];
+
+    /// Every `.akr` file under `dir`, recursively, by path relative to `base`.
+    fn akr_files(base: &Path, dir: &Path, out: &mut BTreeMap<String, String>) {
+        let mut listing: Vec<PathBuf> = std::fs::read_dir(dir)
+            .expect("readable fixture directory")
+            .map(|entry| entry.expect("entry").path())
+            .collect();
+        listing.sort();
+        for path in listing {
+            if path.is_dir() {
+                akr_files(base, &path, out);
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "akr") {
+                continue;
+            }
+            let relative = path.strip_prefix(base).expect("under base");
+            let name = relative.to_string_lossy().replace('\\', "/");
+            out.insert(name, std::fs::read_to_string(&path).expect("utf-8 fixture"));
+        }
+    }
+
+    /// Everything a [`crate::cache::Schema::Definition`] entry holds, computed by the code
+    /// as it stands, over inputs that do not change with it:
+    ///
+    /// - each fixture's and the exemplar's per-key revision -> definitional-hash maps,
+    ///   which run the parser, the canonical formatter, bookkeeping removal, the content
+    ///   hash and logical-key parsing — exactly what a `history-dag` entry keeps;
+    /// - those maps laid end to end as one file's history and rendered as a `history-dag`
+    ///   entry, which covers the run encoding and the entry format;
+    /// - the V-105 source hits of a fixed set of needles over a fixed tree, which is what
+    ///   a `source-hits` entry keeps.
+    fn definitional_output() -> String {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = BTreeMap::new();
+        akr_files(&root, &root.join("fixtures"), &mut files);
+        akr_files(&root, &root.join("spec"), &mut files);
+        assert!(files.len() > 50, "the fixture corpus is where it was");
+        assert!(files.contains_key("spec/exemplar.akr"));
+
+        let mut out = String::new();
+        let mut maps = Vec::new();
+        for (name, text) in &files {
+            let map = version_maps(Some(&Some(text.clone())));
+            out.push_str(&format!("file {name}\n"));
+            for (key, revisions) in &map {
+                for (revision, hash) in revisions {
+                    out.push_str(&format!("{key} {revision} {}\n", hash.0));
+                }
+            }
+            maps.push(map);
+        }
+        let commits: Vec<Commit> = (0..maps.len())
+            .map(|at| Commit::new(&format!("{at:040x}")).expect("hex id"))
+            .collect();
+        let parents: Vec<Vec<usize>> = (0..maps.len())
+            .map(|at| {
+                if at + 1 < maps.len() {
+                    vec![at + 1]
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        out.push_str(&Timeline::build("golden.akr", commits, parents, &maps).render());
+
+        let scratch = Scratch::new("definition-golden");
+        scratch.write("src/lib.rs", "fn alpha_test() {}\nfn beta_case_two() {}\n");
+        scratch.write("tests/it.rs", "#[test]\nfn gamma() { alpha_test(); }\n");
+        scratch.write("data/dump.json", "{\"delta_only_in_json\": 1}\n");
+        scratch.write(".akr/records/a.akr", "epsilon_only_in_ledger\n");
+        scratch.write("docs/generated/V.md", "zeta_only_in_views\n");
+        scratch.write("notes.txt", "eta_only_in_text\n");
+        scratch.commit("tree");
+        let repository = Repository::open(&scratch.0).expect("opens");
+        let head = repository.head().expect("head");
+        let needles = [
+            "alpha_test",
+            "beta_case",
+            "case_two",
+            "gamma",
+            "delta_only_in_json",
+            "epsilon_only_in_ledger",
+            "zeta_only_in_views",
+            "eta_only_in_text",
+            "missing",
+            "_",
+            "123",
+            "has space",
+            "lpha",
+        ];
+        let hits = repository
+            .tracked_source_hits(&head, needles, None)
+            .expect("hits");
+        for needle in hits {
+            out.push_str(&format!("hit {needle}\n"));
+        }
+        let _ = std::fs::remove_dir_all(&scratch.0);
+        out
+    }
+
+    /// The digest a [`DEFINITION_GOLDEN`] line records: the output and the schema number
+    /// it is pinned under, together, so a line cannot be refreshed without choosing one.
+    fn definitional_digest(schema: u32, output: &str) -> String {
+        crate::hash::sha256_hex(format!("definition schema {schema}\n{output}").as_bytes())
+    }
+
+    /// `DEFINITION_SCHEMA` moves whenever what a definitional cache entry holds does.
+    ///
+    /// Those entries are kept across releases, and an entry is trusted when its ids and
+    /// its schema match. So if the parser, the formatter, the definitional hash or the
+    /// source-hit rules change what an entry would say and the schema stays put, every
+    /// workspace with a warm cache silently serves the old answer: a wrong `last_change`,
+    /// a wrong V-105 verdict. This test recomputes that output and fails until the schema
+    /// is bumped. The digest it asks for is pinned to the next schema number, so the only
+    /// way to make it pass again is to bump the constant.
+    #[test]
+    fn definition_schema_matches_the_definitional_output() {
+        let schema = crate::cache::DEFINITION_SCHEMA;
+        let numbers: Vec<u32> = DEFINITION_GOLDEN.iter().map(|(n, _)| *n).collect();
+        assert!(
+            numbers.windows(2).all(|pair| pair[0] < pair[1]),
+            "DEFINITION_GOLDEN must list schema numbers in increasing order: {numbers:?}"
+        );
+        let output = definitional_output();
+        let next = schema + 1;
+        let instruction = format!(
+            "bump DEFINITION_SCHEMA in crates/akr-core/src/cache.rs to {next} and append \
+             ({next}, \"{}\") to DEFINITION_GOLDEN in crates/akr-core/src/git/mod.rs",
+            definitional_digest(next, &output)
+        );
+        let Some((newest, recorded)) = DEFINITION_GOLDEN.last() else {
+            panic!("DEFINITION_GOLDEN is empty: {instruction}");
+        };
+        assert_eq!(
+            *newest, schema,
+            "DEFINITION_SCHEMA is {schema} but the newest DEFINITION_GOLDEN line is for \
+             {newest}: every schema needs its line, appended after the others"
+        );
+        assert!(
+            *recorded == definitional_digest(schema, &output),
+            "The definitional output moved: the parser, formatter, definitional hash, key \
+             parsing, timeline encoding or source-hit rules now give different answers \
+             over fixtures/ and spec/. Cached history-dag and source-hits entries written \
+             under schema {schema} would be served as wrong answers. To make every \
+             workspace recompute them, {instruction}. (A fixture added or edited moves \
+             this output too; the bump is then harmless and still required.)"
+        );
     }
 }
