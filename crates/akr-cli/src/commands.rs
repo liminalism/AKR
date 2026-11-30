@@ -298,6 +298,7 @@ fn dispatch(session: &mut Session, command: &Command) -> Result<Output, EnvError
             let paths = normalize_query_paths(paths, &session.root)?;
             start(session, task, &paths, *budget)
         }
+        Command::ExportSearch { out } => export_search(session, out),
         Command::Search {
             query,
             raw_fts,
@@ -3238,6 +3239,159 @@ fn ensure_search_index(session: &Session, path: &Path) -> Result<(), EnvError> {
     akr_core::store::sync_search(path, &session.ledger, &stamp)
         .map(|_| ())
         .map_err(|error| EnvError::new(error.code.as_str(), error.message))
+}
+
+/// `akr export search --out <dir>`: the search projection as a DustRAG CEF corpus.
+///
+/// The rows are [`akr_core::store::search_rows`], the same function the search cache is
+/// built from, so an outside ranker indexes exactly what `akr search` ranks. The corpus
+/// carries the source-graph hash as its `snapshot_id`; `akr-export.json` maps every
+/// passage back to the record it came from, which is how a ranked hit regains its key,
+/// revision, kind and state without a second call.
+#[cfg(feature = "fts5")]
+fn export_search(session: &Session, out: &Path) -> Result<Output, EnvError> {
+    use akr_core::json::Value;
+    let out = if out.is_absolute() {
+        out.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|error| EnvError::new("AKR-I003", format!("no current directory: {error}")))?
+            .join(out)
+    };
+    std::fs::create_dir_all(&out).map_err(|error| {
+        EnvError::new(
+            "AKR-I003",
+            format!("cannot create {}: {error}", out.display()),
+        )
+    })?;
+    let source_graph = session.source_graph();
+    let graph = source_graph
+        .strip_prefix("sha256:")
+        .unwrap_or(&source_graph)
+        .to_owned();
+    let namespace = session
+        .ledger
+        .project
+        .namespaces
+        .iter()
+        .next()
+        .map_or_else(|| "ledger".to_owned(), ToString::to_string);
+    let corpus_id = format!("akr-{namespace}");
+    let rows = akr_core::store::search_rows(&session.ledger);
+
+    let corpus = format!(
+        "schema = \"gd-cef-v1\"\ncorpus_id = {}\nname = {}\nlanguage = \"en\"\n\
+         snapshot_id = \"{graph}\"\nrights_id = \"private\"\ntext_profile = \"words\"\n",
+        toml_string(&corpus_id),
+        toml_string(&format!("AKR ledger {namespace}")),
+    );
+    let mut works = String::new();
+    let mut passages = String::new();
+    let mut mapping = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let work_id = format!("{}@{}", row.key, row.rev);
+        let passage_id = format!("{work_id}#record");
+        let text = [
+            row.title.as_str(),
+            row.body.as_str(),
+            row.claims.as_str(),
+            row.aliases.as_str(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+        works.push_str(
+            &Value::object(vec![
+                ("work_id", Value::string(work_id.clone())),
+                ("title_zh", Value::string(row.title.clone())),
+                ("title_en", Value::string(row.title.clone())),
+            ])
+            .to_compact(),
+        );
+        works.push('\n');
+        passages.push_str(
+            &Value::object(vec![
+                ("passage_id", Value::string(passage_id.clone())),
+                ("work_id", Value::string(work_id)),
+                ("text", Value::string(text)),
+                (
+                    "heading_path",
+                    Value::string(format!("{} > {} > {}", row.kind, row.state, row.key)),
+                ),
+            ])
+            .to_compact(),
+        );
+        passages.push('\n');
+        mapping.push(Value::object(vec![
+            ("passage_id", Value::string(passage_id)),
+            ("key", Value::string(row.key.clone())),
+            ("rev", Value::integer(i64::from(row.rev))),
+            ("kind", Value::string(row.kind)),
+            ("state", Value::string(row.state)),
+            ("title", Value::string(row.title.clone())),
+        ]));
+    }
+    let manifest = Value::object(vec![
+        ("schema", Value::string("akr-search-export-v1")),
+        ("source_graph_hash", Value::string(graph.clone())),
+        ("records", Value::integer(rows.len() as i64)),
+        ("rows", Value::array(mapping)),
+    ]);
+    for (name, contents) in [
+        ("corpus.toml", corpus),
+        ("works.jsonl", works),
+        ("passages.jsonl", passages),
+        ("akr-export.json", manifest.to_compact()),
+    ] {
+        let path = out.join(name);
+        std::fs::write(&path, contents).map_err(|error| {
+            EnvError::new(
+                "AKR-I002",
+                format!("cannot write {}: {error}", path.display()),
+            )
+        })?;
+    }
+    Ok(Output::text(format!(
+        "exported {} records to {} (corpus {corpus_id}, snapshot {})\n",
+        rows.len(),
+        out.display(),
+        &graph[..graph.len().min(12)],
+    ))
+    .with_result(Value::object(vec![
+        ("out", Value::string(out.display().to_string())),
+        ("corpus_id", Value::string(corpus_id)),
+        (
+            "source_graph_hash",
+            Value::string(format!("sha256:{graph}")),
+        ),
+        ("records", Value::integer(rows.len() as i64)),
+    ])))
+}
+
+#[cfg(not(feature = "fts5"))]
+fn export_search(_session: &Session, _out: &Path) -> Result<Output, EnvError> {
+    Err(EnvError::new(
+        "AKR-I022",
+        "export search requires a full-text index; this binary was built without FTS5",
+    ))
+}
+
+/// A TOML basic string: quoted, with backslashes, quotes and control characters escaped.
+#[cfg(feature = "fts5")]
+fn toml_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", u32::from(c))),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// What the search cache is current against, for this binary and this ledger.

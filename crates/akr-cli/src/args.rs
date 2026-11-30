@@ -274,6 +274,12 @@ pub enum Command {
         /// Maximum results.
         limit: Option<usize>,
     },
+    /// `akr export search --out <dir>`: the search projection as a DustRAG CEF corpus.
+    ExportSearch {
+        /// The directory to write `corpus.toml`, `works.jsonl`, `passages.jsonl` and
+        /// `akr-export.json` into. Created if missing; those four files are replaced.
+        out: PathBuf,
+    },
     /// `akr import <path> [--namespace <ns>] [--tracking <key>] [--dry-run]`.
     Import {
         /// The source document.
@@ -756,7 +762,10 @@ impl Command {
     /// the Git-backed session head. Search and configuration reads remain ledger-only.
     #[must_use]
     pub const fn needs_git_facts(&self) -> bool {
-        !matches!(self, Self::Search { .. } | Self::ConfigShow)
+        !matches!(
+            self,
+            Self::Search { .. } | Self::ExportSearch { .. } | Self::ConfigShow
+        )
     }
 
     /// The name the JSON envelope reports.
@@ -786,6 +795,7 @@ impl Command {
             Self::Context { .. } => "context".to_owned(),
             Self::Start { .. } => "start".to_owned(),
             Self::Search { .. } => "search".to_owned(),
+            Self::ExportSearch { .. } => "export".to_owned(),
             Self::Import { .. } => "import".to_owned(),
             Self::IngestPreview { .. }
             | Self::IngestStart { .. }
@@ -903,6 +913,7 @@ pub const COMMANDS: &[&str] = &[
     "view",
     "get",
     "search",
+    "export",
     "start",
     "context",
     "impact",
@@ -1492,6 +1503,7 @@ fn parse_command(
         }
         "ingest" => parse_ingest(name, &positional, tail)?,
         "source" => parse_source(name, &positional, tail)?,
+        "export" => parse_export(name, &positional, tail)?,
         "diff" => {
             // One mode for now, and it is named rather than defaulted: `akr diff` with no
             // flag would eventually mean something else, and a command whose meaning
@@ -2198,6 +2210,45 @@ fn parse_table_mode(value: Option<String>, name: &str) -> Result<TableMode, Usag
 
 /// The value of `--flag value` or `--flag=value`.
 /// `akr change <subcommand>`.
+/// `akr export search --out <dir>`. One projection today; the subcommand names it so a
+/// second can follow without changing what this one means.
+fn parse_export(
+    name: &str,
+    positional: &[&String],
+    tail: &[String],
+) -> Result<Command, UsageError> {
+    let Some(sub) = positional.first().map(|s| s.as_str()) else {
+        return Err(UsageError::new(
+            "AKR-C003",
+            format!("{name} requires a subcommand (search)"),
+        ));
+    };
+    if sub != "search" {
+        return Err(UsageError::new(
+            "AKR-C003",
+            format!("unknown export {sub:?}; the one projection is `search`"),
+        ));
+    }
+    for arg in tail.iter().filter(|a| a.starts_with("--")) {
+        let base = arg.split('=').next().unwrap_or(arg);
+        if base != "--out" {
+            return Err(UsageError::new(
+                "AKR-C002",
+                format!("unknown flag {base:?} for command \"export search\""),
+            ));
+        }
+    }
+    let Some(out) = option_value(tail, "--out") else {
+        return Err(UsageError::new(
+            "AKR-C003",
+            "export search requires --out <dir>",
+        ));
+    };
+    Ok(Command::ExportSearch {
+        out: PathBuf::from(out),
+    })
+}
+
 fn parse_change(
     name: &str,
     positional: &[&String],
@@ -3324,6 +3375,17 @@ pub fn help_for(name: &str) -> Option<String> {
              KINDS\n\
              \x20   fix, feat, perf, refactor, test, docs, build, chore\n"
         }
+        "export" => {
+            "akr export search --out <dir>\n\
+             \n\
+             Writes the records search ranks -- every live revision, as the search\n\
+             cache holds it -- as a DustRAG CEF corpus: corpus.toml, works.jsonl,\n\
+             passages.jsonl, and akr-export.json mapping each passage back to its\n\
+             key, revision, kind, state and title. corpus.toml's snapshot_id is the\n\
+             ledger's source-graph hash, so a reader can tell when it is stale.\n\
+             Secrets stay opaque tokens. Needs no git. A ranker built from this\n\
+             orders records; it never authorises one.\n"
+        }
         "git" => {
             "akr git message\n\
              akr git commit [-m <message>] [--trailer \"<Token>: <value>\"]\n\
@@ -3648,6 +3710,10 @@ pub fn help() -> String {
         ("view", "render one view to stdout"),
         ("get", "retrieve one record"),
         ("search", "full-text search (P7)"),
+        (
+            "export",
+            "write the search projection as a DustRAG CEF corpus",
+        ),
         ("start", "orient an ambiguous task to planning records"),
         ("context", "assemble a context bundle"),
         (

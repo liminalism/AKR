@@ -476,16 +476,28 @@ fn write_all(tx: &Transaction, inputs: &IndexInputs) -> Result<IndexStats, Index
 }
 
 /// One row of the search cache's `records_fts`, in the order it is inserted.
+///
+/// Public because it is also the projection `akr export search` writes: what an outside
+/// ranker indexes is exactly what search ranks, so the two can never disagree about which
+/// records exist or what they say.
 #[cfg(feature = "fts5")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct SearchRow {
+pub struct SearchRow {
+    /// The record's key.
     pub key: String,
+    /// The live revision.
     pub rev: u32,
+    /// Its kind's name.
     pub kind: &'static str,
+    /// Its state's name.
     pub state: &'static str,
+    /// Its title.
     pub title: String,
+    /// The kind's prose slot, then every trace entry, newline-separated (D-047).
     pub body: String,
+    /// Claim texts, space-separated.
     pub claims: String,
+    /// Aliases, space-separated.
     pub aliases: String,
 }
 
@@ -497,7 +509,7 @@ pub(super) struct SearchRow {
 /// A function of the parsed ledger alone — no git fact, freshness verdict or resolution
 /// enters a row — which is what lets the search cache be rebuilt without them.
 #[cfg(feature = "fts5")]
-pub(super) fn search_rows(ledger: &Ledger) -> Vec<SearchRow> {
+pub fn search_rows(ledger: &Ledger) -> Vec<SearchRow> {
     let mut rows = Vec::new();
     for record in sorted(ledger.records()) {
         if record.file.is_none() || !record.is_live() {

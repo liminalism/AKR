@@ -33,6 +33,8 @@ mod search;
 mod sources;
 
 #[cfg(feature = "fts5")]
+pub use populate::{SearchRow, search_rows};
+#[cfg(feature = "fts5")]
 pub use search::{
     Hit, Request, SEARCH_SCHEMA_VERSION, SEARCH_SQL, SearchStamp, SearchStats,
     escape_query as escape_record_query, search, search_cache_current, search_cache_path,

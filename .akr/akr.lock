@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.1"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:f32a99105fbe53d5e862d1bfd3b06fb485aed637dedeb1328802f64c549137c6"
+    source_graph "sha256:8af3228cbbad7a07ffd540bed355958544897d7e283b2ba8cb5ce3d36c5e2cfe"
 }
 
 source ".akr/project.akr" {
@@ -49,8 +49,8 @@ source ".akr/records/akr/requirements.akr" {
 }
 
 source ".akr/records/akr/work.akr" {
-    hash "sha256:086cde09457b32cbef2718a4e65dec7d0b8035e02161fc65e078c8076fcd3cf2"
-    records 86
+    hash "sha256:e102fc59d8117c374053b7d7276f0c48ed6f343f394cb13bf9f6fd40b4c1ed18"
+    records 87
 }
 
 resolution @akr.assessment.papercut-reconciliation-2026-08-27/1 {
@@ -201,6 +201,12 @@ resolution @akr.work.explain-registry-acceptance-parity/1 {
     slot derived_from
     to @akr.papercut.collated-17-papercuts-from-legeos/1
     hash "sha256:3d3af0bfa943787957abbb0ba86115a6039328edc230f149b0e83f94c3f92c27"
+}
+
+resolution @akr.work.export-search-projection/1 {
+    slot depends_on
+    to @akr.decision.search-cache-separate-from-index/1
+    hash "sha256:b940c960f27bedd1b2c7af219a098535400434155a6ba63027bf0ddf6e1a5abf"
 }
 
 resolution @akr.work.git-commit-takes-trailers/1 {
@@ -2283,6 +2289,11 @@ seal @akr.work.post-commit-validation/1 {
 seal @akr.work.post-commit-validation/2 {
     state completed
     hash "sha256:821a12c2068718e36be0c41dd6f15bdf410ee77f32bc97009079bcd6eed725fe"
+}
+
+seal @akr.work.post-write-search-cost/1 {
+    state completed
+    hash "sha256:e79526a56031fda44312d531a5781697c439848fc6c45f4777173338a8e9effe"
 }
 
 seal @akr.work.private-secret-citations/1 {

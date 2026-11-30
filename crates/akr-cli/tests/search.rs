@@ -542,3 +542,49 @@ fn a_search_after_a_write_refreshes_only_the_search_cache() {
         "search rebuilt the full index"
     );
 }
+
+/// `akr export search` writes what search ranks: one passage per row of the search cache,
+/// stamped with the ledger revision `search` reports, and mapped back to each record.
+#[test]
+fn export_search_writes_exactly_the_ranked_records_with_the_ledger_revision() {
+    let example = Example::materialise("export-search");
+    assert_eq!(example.run(&["build"]).code, 0);
+    let out = example.root().join("export");
+    let out_arg = out.display().to_string();
+    let run = example.run(&["--format", "json", "export", "search", "--out", &out_arg]);
+    assert_eq!(run.code, 0, "{}", run.output());
+
+    let search = rusqlite::Connection::open(cache(&example)).expect("the search cache opens");
+    let ranked: i64 = search
+        .query_row("SELECT count(*) FROM records_fts", [], |row| row.get(0))
+        .expect("count");
+    let passages = std::fs::read_to_string(out.join("passages.jsonl")).expect("passages");
+    let works = std::fs::read_to_string(out.join("works.jsonl")).expect("works");
+    assert_eq!(passages.lines().count() as i64, ranked);
+    assert_eq!(works.lines().count() as i64, ranked);
+    assert!(
+        passages
+            .lines()
+            .all(|line| line.starts_with("{\"passage_id\":")),
+        "one compact JSON object per line"
+    );
+
+    let revision = example.run(&["--format", "json", "search", "projection"]);
+    let manifest = std::fs::read_to_string(out.join("akr-export.json")).expect("manifest");
+    let corpus = std::fs::read_to_string(out.join("corpus.toml")).expect("corpus");
+    let hash = manifest
+        .split("\"source_graph_hash\":\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("a hash in the manifest");
+    assert!(
+        revision.stdout.contains(&format!("sha256:{hash}")),
+        "the export's revision is the one search reports: {}",
+        revision.stdout
+    );
+    assert!(
+        corpus.contains(&format!("snapshot_id = \"{hash}\"")),
+        "{corpus}"
+    );
+    assert!(corpus.contains("text_profile = \"words\""), "{corpus}");
+}
