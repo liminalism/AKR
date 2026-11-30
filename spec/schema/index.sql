@@ -3,8 +3,8 @@
 -- WHAT THIS IS
 --   The schema of `.akr/cache/index.sqlite`, the output of pipeline stage E
 --   (docs/06-compiler-pipeline.md §7). It is a materialisation of the resolved
---   model, written by `akr build` and read by `akr get`, `akr search`,
---   `akr context`, `akr impact` and `akr review-queue`.
+--   model, written by `akr build`. `akr search` does not read it: it ranks from
+--   `.akr/cache/search.sqlite` (spec/schema/search.sql).
 --
 -- WHAT THIS IS NOT (D-019)
 --   * NOT authoritative. The `.akr` source files are the only source of truth.
@@ -374,25 +374,11 @@ CREATE INDEX diagnostics_by_code ON diagnostics(code, seq);
 CREATE INDEX diagnostics_by_path ON diagnostics(path, span_start);
 
 -- ---------------------------------------------------------------------------
--- records_fts — full-text search over live revisions only.
--- Search RANKS; it never authorises (docs/09-context-assembly.md §1). Nothing
--- enters a context bundle because it matched a query.
+-- Full-text search lives in its own cache, spec/schema/search.sql
+-- (.akr/cache/search.sqlite), because its rows depend on the parsed ledger
+-- alone and this file's depend on git and the resolved model. Schema version 3
+-- moved it out; a version-2 cache still holding records_fts is dropped whole.
 -- ---------------------------------------------------------------------------
-
-CREATE VIRTUAL TABLE records_fts USING fts5 (
-    key       UNINDEXED,
-    rev       UNINDEXED,
-    kind      UNINDEXED,
-    title,
-    body,
-    claims,               -- concatenated claim text
-    aliases,              -- term aliases, so a synonym finds the term
-    tokenize = 'unicode61 remove_diacritics 2'
-);
-
--- Populated from live revisions in (key, rev) order. Not a content-linked table:
--- the cache is rebuilt wholesale, so incremental FTS maintenance would buy
--- nothing and cost a trigger set that has to stay in step with `revisions`.
 
 -- ---------------------------------------------------------------------------
 -- Convenience views. Read-only; the CLI uses them, nothing outside the tool

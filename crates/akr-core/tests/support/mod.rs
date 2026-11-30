@@ -167,6 +167,11 @@ impl TempRepo {
         self.git(&["checkout", "--quiet", name]);
     }
 
+    /// Starts a branch with no history at all, sharing no commit with any other.
+    pub fn orphan(&self, name: &str) {
+        self.git(&["checkout", "--quiet", "--orphan", name]);
+    }
+
     /// Moves the current branch to `revision`, discarding everything after it — the
     /// history rewrite a rebase or a force-push leaves behind.
     pub fn reset_hard(&self, revision: &str) {

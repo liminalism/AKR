@@ -303,17 +303,27 @@ and the ledger stops being the single source of truth.
    **silent** — routine invalidation is not a diagnostic.
 3. Open one transaction. Populate `sources`, `records`, `revisions`, `claims`,
    `relations`, `scopes`, `watches`, `checks`, `evidence_links`, `dispositions`,
-   `resolutions`, `diagnostics`, and the `records_fts` virtual table. FTS5 unavailable is
-   `AKR-I021`.
+   `resolutions` and `diagnostics`.
 4. Verify invariants: every head in the model has a `resolutions` row (`AKR-I012`); row
    counts agree with the model (`AKR-I013`).
 5. Commit. Run `PRAGMA integrity_check` (`AKR-I011`). Write failure is `AKR-I002`.
 
 A second concurrent build in the same workspace fails with `AKR-I032` rather than
 racing. A read command that needs a rebuild while `--no-rebuild` is in force fails with
-`AKR-I031`. `akr search` in a binary built without FTS5 fails with `AKR-I022`; a binary
-with FTS5 treats a cache that lacks `records_fts` (one written by a binary without it) as
-stale and rebuilds it, or under `--no-rebuild` fails with `AKR-I031` naming `akr build`.
+`AKR-I031`.
+
+**The search cache.** Full-text search ranks from a second cache,
+`.akr/cache/search.sqlite` ([`../spec/schema/search.sql`](../spec/schema/search.sql)):
+the `records_fts` virtual table over live revisions, and a `meta` stamp of the schema,
+tool, grammar and vocabulary versions and the source-graph hash. Its rows are a function
+of the parsed ledger alone, so `akr search` and `akr start` rebuild it, in one
+transaction, without git, freshness or the resolved model; `akr build` refreshes it after
+writing the full index. Index schema version 3 moved the table out of `index.sqlite`,
+whose rebuild had made the first search after a ledger write take 21 s on SaveYourSkin
+for one table nothing else reads. FTS5 unavailable is `AKR-I021`. `akr search` in a
+binary built without FTS5 fails with `AKR-I022`; a binary with FTS5 treats a search cache
+that lacks `records_fts` as stale and rebuilds it, or under `--no-rebuild` fails with
+`AKR-I031` naming `akr build`.
 
 **Determinism.** Rows are inserted in canonical order (§8) so that a dump is stable, and
 `rowid` is never used as an identifier that escapes the cache. SQLite's on-disk page

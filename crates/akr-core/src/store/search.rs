@@ -14,8 +14,209 @@
 //! the same query returns the same sequence twice (P7 exit criterion 1) rather than
 //! usually-the-same.
 
-use super::{IndexError, codes, stored_full_text};
-use std::path::Path;
+use super::populate::{drop_everything, search_rows};
+use super::{IndexError, codes, has_meta, open_configured, stored_full_text};
+use crate::model::Ledger;
+use rusqlite::params;
+use std::path::{Path, PathBuf};
+
+/// The search cache's DDL, verbatim from the spec.
+pub const SEARCH_SQL: &str = include_str!("../../../../spec/schema/search.sql");
+
+/// `meta.schema_version` of the search cache. Bumped by hand when [`SEARCH_SQL`] changes;
+/// `tests/store_schema.rs` pins the DDL's hash so a forgotten bump fails loudly.
+pub const SEARCH_SCHEMA_VERSION: i64 = 1;
+
+/// The search cache beneath an `.akr` directory.
+#[must_use]
+pub fn search_cache_path(akr_dir: &Path) -> PathBuf {
+    akr_dir.join("cache").join("search.sqlite")
+}
+
+/// Everything the search cache is current against. The rows are a function of the parsed
+/// ledger, so these are the versions of what parsed it and the hash of what it parsed —
+/// no commit, no date, no git fact.
+#[derive(Debug, Clone, Copy)]
+pub struct SearchStamp<'a> {
+    /// The binary's version.
+    pub tool: &'a str,
+    /// The record grammar's version.
+    pub grammar: &'a str,
+    /// The vocabulary's version.
+    pub vocabulary: &'a str,
+    /// The source-graph hash of the loaded ledger, with or without `sha256:`.
+    pub source_graph: &'a str,
+}
+
+impl SearchStamp<'_> {
+    fn rows(&self) -> [(&'static str, String); 5] {
+        let graph = self.source_graph;
+        [
+            ("schema_version", SEARCH_SCHEMA_VERSION.to_string()),
+            ("tool_version", self.tool.to_owned()),
+            ("grammar_version", self.grammar.to_owned()),
+            ("vocabulary_version", self.vocabulary.to_owned()),
+            (
+                "source_graph_hash",
+                graph.strip_prefix("sha256:").unwrap_or(graph).to_owned(),
+            ),
+        ]
+    }
+}
+
+/// What [`sync`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SearchStats {
+    /// Rows in `records_fts`.
+    pub indexed: usize,
+    /// Whether the cache was rebuilt rather than found current.
+    pub rebuilt: bool,
+}
+
+/// Whether the search cache at `path` was built from exactly this ledger by this tool.
+///
+/// `false` for a missing, unreadable or foreign file, and for one with no full-text table:
+/// each of those is one rebuild away from answering.
+#[must_use]
+pub fn search_cache_current(path: &Path, stamp: &SearchStamp) -> bool {
+    if !path.exists() {
+        return false;
+    }
+    let Ok(connection) = open_configured(path) else {
+        return false;
+    };
+    is_current(&connection, stamp)
+}
+
+fn is_current(connection: &rusqlite::Connection, stamp: &SearchStamp) -> bool {
+    has_meta(connection)
+        && stored_full_text(connection)
+        && stamp.rows().iter().all(|(key, value)| {
+            connection
+                .query_row("SELECT value FROM meta WHERE key = ?1", [key], |row| {
+                    row.get::<_, String>(0)
+                })
+                .is_ok_and(|found| &found == value)
+        })
+}
+
+/// Rebuilds the search cache at `path` from `ledger`, unless it is already current.
+///
+/// One transaction: a reader in another session sees the old rows or the new ones, never
+/// half of each. Building it takes no git and no resolved model — on SaveYourSkin's 2 700
+/// records it is about a tenth of a second, against twenty for the full index this table
+/// used to live in.
+///
+/// # Errors
+/// `AKR-I003` when the cache directory cannot be created, `AKR-I001` when the file cannot
+/// be opened, `AKR-I004` when it is some other SQLite database, `AKR-I002` when a write
+/// fails and `AKR-I021` when the full-text table cannot be built.
+pub fn sync(path: &Path, ledger: &Ledger, stamp: &SearchStamp) -> Result<SearchStats, IndexError> {
+    if let Some(parent) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(parent)
+    {
+        return Err(IndexError::new(
+            codes::I003,
+            format!(
+                "search cache directory {} is not writable: {error}",
+                parent.display()
+            ),
+        ));
+    }
+    let existed = path.exists();
+    let mut connection = open_configured(path).map_err(|error| {
+        IndexError::new(
+            codes::I001,
+            format!("cannot read search cache at {}: {error}", path.display()),
+        )
+    })?;
+    if existed && !has_meta(&connection) && has_tables(&connection) {
+        return Err(IndexError::new(
+            codes::I004,
+            format!(
+                "{} is a SQLite database but has no AKR meta table",
+                path.display()
+            ),
+        ));
+    }
+    if is_current(&connection, stamp) {
+        let indexed = connection
+            .query_row("SELECT count(*) FROM records_fts", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .ok()
+            .and_then(|n| usize::try_from(n).ok())
+            .unwrap_or(0);
+        return Ok(SearchStats {
+            indexed,
+            rebuilt: false,
+        });
+    }
+
+    drop_everything(&connection)?;
+    connection
+        .execute_batch(SEARCH_SQL)
+        .map_err(|error| fts_failed(&error))?;
+    let transaction = connection
+        .transaction()
+        .map_err(|error| write_failed("cannot open the search transaction", &error))?;
+    for (key, value) in stamp.rows() {
+        transaction
+            .execute(
+                "INSERT INTO meta (key, value) VALUES (?1, ?2)",
+                params![key, value],
+            )
+            .map_err(|error| write_failed("cannot write meta", &error))?;
+    }
+    let rows = search_rows(ledger);
+    {
+        let mut insert = transaction
+            .prepare(
+                "INSERT INTO records_fts (key, rev, kind, state, title, body, claims, aliases) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            )
+            .map_err(|error| fts_failed(&error))?;
+        for row in &rows {
+            insert
+                .execute(params![
+                    row.key,
+                    i64::from(row.rev),
+                    row.kind,
+                    row.state,
+                    row.title,
+                    row.body,
+                    row.claims,
+                    row.aliases,
+                ])
+                .map_err(|error| fts_failed(&error))?;
+        }
+    }
+    transaction
+        .commit()
+        .map_err(|error| write_failed("cannot commit the search transaction", &error))?;
+    Ok(SearchStats {
+        indexed: rows.len(),
+        rebuilt: true,
+    })
+}
+
+fn has_tables(connection: &rusqlite::Connection) -> bool {
+    connection
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .is_ok_and(|count| count > 0)
+}
+
+fn write_failed(what: &str, error: &rusqlite::Error) -> IndexError {
+    IndexError::new(codes::I002, format!("{what}: {error}"))
+}
+
+fn fts_failed(error: &rusqlite::Error) -> IndexError {
+    IndexError::new(codes::I021, format!("cannot build records_fts: {error}"))
+}
 
 /// One search result, in the order `akr search` prints them.
 #[derive(Debug, Clone, PartialEq)]
@@ -71,7 +272,7 @@ pub fn search(path: &Path, request: &Request) -> Result<Vec<Hit>, IndexError> {
             "index is stale and rebuilding is disabled",
         ));
     }
-    let connection = super::open_configured(path).map_err(|error| {
+    let connection = open_configured(path).map_err(|error| {
         IndexError::new(
             codes::I001,
             format!("cannot read index cache at {}: {error}", path.display()),
@@ -99,36 +300,30 @@ pub fn search(path: &Path, request: &Request) -> Result<Vec<Hit>, IndexError> {
     }
     let mut sql = if listing {
         String::from(
-            "SELECT records_fts.key, records_fts.rev, records_fts.kind, r.state, \
-         records_fts.title, 0.0 AS score FROM records_fts \
-         JOIN revisions r ON r.key = records_fts.key AND r.rev = records_fts.rev \
-         WHERE 1 = 1",
+            "SELECT key, rev, kind, state, title, 0.0 AS score FROM records_fts WHERE 1 = 1",
         )
     } else {
         String::from(
-            "SELECT records_fts.key, records_fts.rev, records_fts.kind, r.state, \
-         records_fts.title, bm25(records_fts) AS score \
-         FROM records_fts \
-         JOIN revisions r ON r.key = records_fts.key AND r.rev = records_fts.rev \
-         WHERE records_fts MATCH ?1",
+            "SELECT key, rev, kind, state, title, bm25(records_fts) AS score \
+         FROM records_fts WHERE records_fts MATCH ?1",
         )
     };
     let first_parameter = if listing { 1 } else { 2 };
     if !request.kinds.is_empty() {
         sql.push_str(&format!(
-            " AND records_fts.kind IN ({})",
+            " AND kind IN ({})",
             placeholders(request.kinds.len(), first_parameter)
         ));
     }
     if !request.states.is_empty() {
         sql.push_str(&format!(
-            " AND r.state IN ({})",
+            " AND state IN ({})",
             placeholders(request.states.len(), first_parameter + request.kinds.len())
         ));
     }
     // Ascending, because FTS5's bm25 is more negative the better the match. The key
     // tiebreak is what makes this a total order.
-    sql.push_str(" ORDER BY score ASC, records_fts.key ASC LIMIT ");
+    sql.push_str(" ORDER BY score ASC, key ASC LIMIT ");
     sql.push_str(&limit.to_string());
 
     let mut bound: Vec<&dyn rusqlite::ToSql> = if listing {

@@ -127,6 +127,11 @@ pub fn validate(glob: &Glob) -> Result<(), GlobError> {
 /// means the directory.
 #[must_use]
 pub fn matches(glob: &Glob, path: &str) -> bool {
+    literal_head_agrees(glob.as_str(), path) && matches_in_full(glob, path)
+}
+
+/// [`matches`] without its early rejection: the semantics the rejection must preserve.
+fn matches_in_full(glob: &Glob, path: &str) -> bool {
     let pattern: Vec<&str> = glob.as_str().split('/').filter(|s| !s.is_empty()).collect();
     let target: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     if match_segments(&pattern, &target) {
@@ -139,6 +144,27 @@ pub fn matches(glob: &Glob, path: &str) -> bool {
         && !pattern.contains(&"**")
         && pattern.len() < target.len()
         && match_segments(&pattern, &target[..pattern.len()])
+}
+
+/// Whether `path` begins with the glob's leading wildcard-free segments, compared without
+/// allocating.
+///
+/// Both branches of [`matches`] compare those segments literally against the head of the
+/// path, so a path that differs there, or is too short to have them, cannot match. Most
+/// watch globs start with a literal directory and most touched paths lie elsewhere:
+/// rejecting them here, before `matches` collects segments and characters into vectors,
+/// was most of two seconds of freshness on SYS (2 071 records, 24 181 touches).
+fn literal_head_agrees(glob: &str, path: &str) -> bool {
+    let mut targets = path.split('/').filter(|s| !s.is_empty());
+    for segment in glob.split('/').filter(|s| !s.is_empty()) {
+        if segment.contains(['*', '?', '[']) {
+            return true;
+        }
+        if targets.next() != Some(segment) {
+            return false;
+        }
+    }
+    true
 }
 
 fn match_segments(pattern: &[&str], target: &[&str]) -> bool {
@@ -207,4 +233,62 @@ fn class_matches(class: &[char], candidate: char) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{literal_head_agrees, matches, matches_in_full};
+    use crate::model::Glob;
+
+    /// The early rejection may only ever turn away a path the full matcher also rejects.
+    #[test]
+    fn the_literal_head_rejects_only_what_the_full_matcher_rejects() {
+        let globs = [
+            "",
+            "**",
+            "a",
+            "a/",
+            "/a/",
+            "a/**",
+            "a/b",
+            "a/b/c.rs",
+            "a/*/c.rs",
+            "a/**/c.rs",
+            "a/b*",
+            "a/[bc]/d",
+            "a/?/d",
+            "*/b",
+            "**/b",
+            "src/navigation/**",
+            "src//navigation",
+        ];
+        let paths = [
+            "a",
+            "a/b",
+            "a/b/c.rs",
+            "a/x/c.rs",
+            "a/x/y/c.rs",
+            "a/bee",
+            "a/c/d",
+            "a/z/d",
+            "ab",
+            "b",
+            "x/b",
+            "src/navigation/route.rs",
+            "src/navigator.rs",
+            "src",
+        ];
+        for glob in globs {
+            let glob = Glob::new(glob);
+            for path in paths {
+                let full = matches_in_full(&glob, path);
+                assert_eq!(matches(&glob, path), full, "{glob:?} against {path}");
+                if full {
+                    assert!(literal_head_agrees(glob.as_str(), path), "{glob:?} {path}");
+                }
+            }
+        }
+        assert!(!literal_head_agrees("src/navigation/**", "assets/a.png"));
+        assert!(!literal_head_agrees("a/b", "a"));
+    }
 }

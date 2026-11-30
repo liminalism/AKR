@@ -510,7 +510,7 @@ bundles cacheable for a session and comparable between sessions.
 
 Search is a separate command with a separate contract.
 
-**Now: FTS5.** `records_fts` ([`../spec/schema/index.sql`](../spec/schema/index.sql))
+**Now: FTS5.** `records_fts` ([`../spec/schema/search.sql`](../spec/schema/search.sql))
 indexes `title`, the kind's required prose body, concatenated claim text, and term
 aliases, over live revisions only. Ranking is BM25 with key as the tiebreak, so results
 are stable. Aliases are indexed so that searching a synonym finds the `term` record that

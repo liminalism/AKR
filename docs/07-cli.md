@@ -495,7 +495,8 @@ the empty-query listing. `--slot <name>` keeps records that carry the named slot
 query, those whose slot contains it — for finding the decision whose `context` quotes a
 given sentence.
 
-Full-text search over live revisions (`records_fts`), ranked by BM25 and then by key.
+Full-text search over live revisions (`records_fts` in `.akr/cache/search.sqlite`,
+rebuilt from the ledger alone when stale), ranked by BM25 and then by key.
 Filters are applied *before* ranking.
 
 Ordinary multi-word queries match any term and rank records matching more of them first.

@@ -126,6 +126,42 @@ record akr.observation.ledgers-restate-diffs-not-reasons/1 : observation {
     }
 }
 
+record akr.observation.post-write-search-ancestry-spawns/1 : observation {
+    title "On SYS, the first search after a ledger write takes 26–44 s; half of it is 403 merge-base --is-ancestor spawns"
+    state superseded
+    statement """
+        Measured with akr 0.8.1 on a full local clone of SYS (21 .akr files, about 11 MB). Warm `akr search` takes 255–300 ms. The cold first search takes 48 s. After a single `akr trace` write, the next search took 26.5, 44.0 and 35.7 s across three trials, and the search after that 0.3–0.5 s again. A logging git shim on the 35.7 s run counted 446 git processes summing to 20.7 s. Of those, 403 were `merge-base --is-ancestor`, about 45 ms each and 18.4 s together, and 36 were `rev-list` (2.0 s). The probes come in pairs (A,B)/(B,A) across many distinct commits. Since each descendant is asked only a few times, REACHABILITY_PROBE_LIMIT=3 (crates/akr-core/src/git/mod.rs) never switches to the single history walk, even though a `rev-list --parents` over the ledger commits (283 ms) already runs in the same search. The remaining ~15 s is in-process (model resolution, diagnostics and the full FTS rebuild) and has not yet been broken down. The search engine itself is not the cost: the stale-index path is. A different index backend would not remove it, because the freshness facts are still computed before the rebuild.
+        """
+    observed_at git:11dfe04f773d820de30af595a008e0a75f0e2ff6
+    method instrumented
+    watches [
+        "crates/akr-core/src/git/**",
+        "crates/akr-cli/src/commands.rs",
+        "crates/akr-core/src/store/**"
+    ]
+    confidence high
+    author "dk"
+}
+
+record akr.observation.post-write-search-ancestry-spawns/2 : observation {
+    title "On SYS, the first search after a ledger write takes 26–44 s; half of it is 403 merge-base --is-ancestor spawns"
+    state verified
+    statement """
+        Measured with akr 0.8.1 on a full local clone of SYS (21 .akr files, about 11 MB, 2071 live empirical records). Warm `akr search` takes 255–300 ms and the cold first search 48 s. With no instrumentation, the first search after a single `akr trace` write takes 21.3–22.4 s (three rounds), and the next search 0.3 s again. A logging git shim counted 446 git processes on that path, 403 of them `merge-base --is-ancestor`. They came from the freshness bound computed as a pairwise fold over observed_at commits; since each candidate was a new commit, REACHABILITY_PROBE_LIMIT never triggered the single walk. The shim itself doubles every spawn's cost, so the ~15 s of in-process time it implied was wrong. Clean phase timings after the ancestry fix: git facts 0.5 s, resolve 0.4 s, review_queue 2.4 s (almost all `glob::matches` allocating across 24 181 touches × each record's globs), and index_build 1.5 s. The search engine itself is not the cost; the stale-index path is.
+        """
+    observed_at git:11dfe04f773d820de30af595a008e0a75f0e2ff6
+    method instrumented
+    watches [
+        "crates/akr-core/src/git/**",
+        "crates/akr-cli/src/commands.rs",
+        "crates/akr-core/src/store/**",
+        "crates/akr-core/src/freshness/**"
+    ]
+    confidence high
+    supersedes [ @akr.observation.post-write-search-ancestry-spawns/1 ]
+    author "dk"
+}
+
 record akr.observation.sys-build-cost-breakdown/1 : observation {
     title "On SYS, most of every akr command's cost is re-deriving git history facts"
     state superseded

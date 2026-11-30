@@ -33,7 +33,11 @@ mod search;
 mod sources;
 
 #[cfg(feature = "fts5")]
-pub use search::{Hit, Request, escape_query as escape_record_query, search};
+pub use search::{
+    Hit, Request, SEARCH_SCHEMA_VERSION, SEARCH_SQL, SearchStamp, SearchStats,
+    escape_query as escape_record_query, search, search_cache_current, search_cache_path,
+    sync as sync_search,
+};
 #[cfg(feature = "fts5")]
 pub use sources::{
     ChunkText, QueryMode, SOURCES_SCHEMA_VERSION, SOURCES_SQL, SourceHit, SourceIndexStats,
@@ -51,7 +55,7 @@ pub const SCHEMA_SQL: &str = include_str!("../../../../spec/schema/index.sql");
 /// `tests/store_schema.rs` fails when the DDL changes without a bump, because a forgotten
 /// bump is the one way this could go wrong quietly — every reader would keep using a cache
 /// whose shape no longer matches the code reading it.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// Why stage E could not build the cache.
 ///
@@ -104,11 +108,13 @@ pub struct IndexStats {
     pub revisions: usize,
     /// Rows in `relations`.
     pub relations: usize,
-    /// Rows in `records_fts`, or zero when built without FTS5.
+    /// Live revisions the search cache ranks (`spec/schema/search.sql`), or zero when
+    /// built without FTS5. Counted here so that `akr build` and `akr check` report it;
+    /// the rows themselves live in `search.sqlite`.
     pub indexed: usize,
     /// Whether the cache was rebuilt from scratch rather than found current.
     pub rebuilt: bool,
-    /// Whether this build wrote a full-text index.
+    /// Whether this binary ranks with a full-text index at all.
     pub full_text: bool,
 }
 
@@ -330,7 +336,7 @@ fn open(path: &Path) -> Result<rusqlite::Connection, IndexError> {
     Ok(connection)
 }
 
-fn has_meta(connection: &rusqlite::Connection) -> bool {
+pub(crate) fn has_meta(connection: &rusqlite::Connection) -> bool {
     connection
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'meta'",
@@ -361,7 +367,6 @@ fn is_current(connection: &rusqlite::Connection, inputs: &IndexInputs) -> bool {
                 })
                 .is_ok_and(|found| &found == value)
         })
-        && stored_full_text(connection) == has_fts5()
 }
 
 /// Whether the cache on disk carries a full-text table.
@@ -425,41 +430,22 @@ fn counts(connection: &rusqlite::Connection) -> Option<IndexStats> {
             .ok()
             .and_then(|n| usize::try_from(n).ok())
     };
-    let full_text = stored_full_text(connection);
     Some(IndexStats {
         records: count("records")?,
         revisions: count("revisions")?,
         relations: count("relations")?,
-        indexed: if full_text {
-            count("records_fts").unwrap_or(0)
-        } else {
-            0
-        },
+        indexed: 0,
         rebuilt: false,
-        full_text,
+        full_text: has_fts5(),
     })
 }
 
-/// The DDL to run, with the full-text table removed when this binary has no FTS5.
+/// The DDL to run.
 ///
-/// Cutting the statement out rather than skipping its creation at runtime is what makes
-/// P7 exit criterion 4 reachable: the cache genuinely has no `records_fts`, so `akr
-/// search` fails the way it would on a binary built without the extension, instead of
-/// pretending to.
+/// Identical with and without FTS5 since schema version 3: the full-text table moved to
+/// `search.sqlite`, which a binary without the extension never writes.
 pub(crate) fn ddl() -> String {
-    if has_fts5() {
-        return SCHEMA_SQL.to_owned();
-    }
-    let Some(start) = SCHEMA_SQL.find("CREATE VIRTUAL TABLE records_fts") else {
-        return SCHEMA_SQL.to_owned();
-    };
-    let Some(end) = SCHEMA_SQL[start..].find(");") else {
-        return SCHEMA_SQL.to_owned();
-    };
-    let mut out = String::with_capacity(SCHEMA_SQL.len());
-    out.push_str(&SCHEMA_SQL[..start]);
-    out.push_str(&SCHEMA_SQL[start + end + 2..]);
-    out
+    SCHEMA_SQL.to_owned()
 }
 
 #[cfg(test)]
@@ -467,27 +453,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn dropping_fts5_removes_exactly_the_virtual_table() {
-        // The rest of the schema has to survive the cut, or a binary without FTS5 would
-        // fail to build any index at all rather than one without a full-text table.
-        let stripped = {
-            let start = SCHEMA_SQL
-                .find("CREATE VIRTUAL TABLE records_fts")
-                .expect("the statement");
-            let end = SCHEMA_SQL[start..].find(");").expect("its terminator");
-            format!("{}{}", &SCHEMA_SQL[..start], &SCHEMA_SQL[start + end + 2..])
-        };
-        assert!(!stripped.contains("CREATE VIRTUAL TABLE"));
-        assert!(stripped.contains("CREATE TABLE revisions"));
-        assert!(stripped.contains("CREATE VIEW heads"));
-        assert!(stripped.contains("CREATE VIEW review_queue"));
-    }
-
-    #[test]
     fn an_empty_database_can_be_created_from_the_ddl() {
         let connection = rusqlite::Connection::open_in_memory().expect("in-memory");
         connection.execute_batch(&ddl()).expect("the DDL runs");
         assert!(has_meta(&connection));
-        assert_eq!(stored_full_text(&connection), has_fts5());
+        assert!(
+            !stored_full_text(&connection),
+            "the full-text table lives in search.sqlite since schema version 3"
+        );
     }
 }

@@ -1076,6 +1076,28 @@ record akr.decision.revision-is-not-redefinition/1 : decision {
     supported_by [ @akr.evidence.papercuts-2026-08-25/1 ]
 }
 
+record akr.decision.search-cache-separate-from-index/1 : decision {
+    title "Record full-text search gets its own cache, rebuilt from the parsed ledger alone"
+    state proposed
+    scope [
+        path "crates/akr-cli/src/commands.rs",
+        path "crates/akr-core/src/store/**",
+        path "spec/schema/**"
+    ]
+    topic search-cache
+    decision """
+        records_fts moves from .akr/cache/index.sqlite to .akr/cache/search.sqlite (spec/schema/search.sql), stamped with schema, tool, grammar and vocabulary versions and the source-graph hash. `akr search` and `akr start` rebuild it from the parsed ledger when stale, without git, freshness or the resolved model; `akr build` refreshes it after the full index. Index schema version goes to 3.
+        """
+    context """
+        On SaveYourSkin, the first search after one ledger write rebuilt the whole index: git facts, resolution, the review queue and 14 tables, about 21 s with akr 0.8.1 and 2.9 s after the freshness fixes. Search reads only the full-text rows and each revision's state; nothing else in the code reads index.sqlite. Those rows depend on the parsed ledger only. Rejected: prepare_cached and quick_check (measured as noise and 55 ms); incremental maintenance of the full index (stages C and D are whole-ledger); a hand-written in-memory ranker (its scores could differ from a stale cache's). The sources.sqlite cache is the precedent for a second generation beside the index.
+        """
+    consequences """
+        The first search after a write is about 0.4 s on SaveYourSkin. Search output is byte-identical to the old path on SaveYourSkin, AKR and nofurthercontact. Two caches can now be stale independently; each is checked against its own stamp. index.sqlite keeps no full-text table, so tests that degrade the ranker now act on search.sqlite. A binary without FTS5 never writes search.sqlite.
+        """
+    supported_by [ @akr.observation.post-write-search-ancestry-spawns ]
+    author "dk"
+}
+
 record akr.decision.search-refreshes-disposable-index/1 : decision {
     title "Search refreshes its disposable index before querying"
     state active

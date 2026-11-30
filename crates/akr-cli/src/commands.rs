@@ -1700,6 +1700,7 @@ pub(crate) fn build(session: &mut Session, check: bool) -> Result<Output, EnvErr
     // Stage E, last: the cache is derived from everything above it, so a build that failed
     // earlier never gets as far as writing one (`docs/06-compiler-pipeline.md` §7).
     let index = index_build(session, &model, &queue, &diagnostics)?;
+    search_index_build(session)?;
     match index {
         Some(stats) if stats.rebuilt => text.push_str(&format!(
             "indexed {} revisions ({} full-text)\n",
@@ -3202,29 +3203,27 @@ fn lock(session: &mut Session, check_only: bool) -> Result<Output, EnvError> {
 ///
 /// Exit 0 even with zero results. An empty result set is an answer.
 #[cfg(feature = "fts5")]
-fn ensure_search_index(session: &mut Session, path: &Path) -> Result<(), EnvError> {
-    // A cache written by a binary without FTS5 is stale to one with it, whatever its
-    // source-graph stamp says: searching it can only fail with `AKR-I022`, and that code
-    // belongs to a binary that cannot search, not to a cache that one rebuild would fix.
-    let without_full_text = akr_core::store::lacks_full_text(path);
-    let needs_rebuild = !path.exists()
-        || without_full_text
-        || akr_core::store::is_stale_against(path, &session.source_graph());
-    if !needs_rebuild {
+fn ensure_search_index(session: &Session, path: &Path) -> Result<(), EnvError> {
+    let source_graph = session.source_graph();
+    let stamp = search_stamp(&source_graph);
+    if akr_core::store::search_cache_current(path, &stamp) {
         return Ok(());
     }
-    if session.global.no_rebuild && without_full_text {
-        return Err(EnvError::new(
-            "AKR-I031",
-            "index is stale and rebuilding is disabled: the cache was built without FTS5",
-        )
-        .help(
-            "the cache at .akr/cache/index.sqlite was written by a binary built without the \
-             `fts5` feature; run `akr build` (or drop `--no-rebuild`) with this binary to \
-             rebuild it with full-text search",
-        ));
-    }
     if session.global.no_rebuild {
+        // A cache file with a stamp but no full-text table is what a binary without FTS5
+        // leaves, or a table somebody dropped: say so, because the fix is a binary that
+        // has the extension, not a source write.
+        if akr_core::store::lacks_full_text(path) {
+            return Err(EnvError::new(
+                "AKR-I031",
+                "index is stale and rebuilding is disabled: the cache was built without FTS5",
+            )
+            .help(
+                "the cache at .akr/cache/search.sqlite has no full-text table; run \
+                 `akr build` (or drop `--no-rebuild`) with this binary to rebuild it with \
+                 full-text search",
+            ));
+        }
         return Err(EnvError::new(
             "AKR-I031",
             "index is missing or stale and rebuilding is disabled",
@@ -3232,17 +3231,46 @@ fn ensure_search_index(session: &mut Session, path: &Path) -> Result<(), EnvErro
         .help("drop `--no-rebuild` to refresh the disposable cache, or run `akr build`"));
     }
 
-    // A current index is a pure ledger lookup and deliberately reaches this point
-    // without spawning Git.  Rebuilding materialises freshness, so upgrade only here.
-    session.ensure_git_facts()?;
+    // The search cache is a function of the parsed ledger alone, so a stale one is rebuilt
+    // from what this session already holds: no git, no freshness, no resolved model. That
+    // is the whole of the difference between ~0.1 s and the ~3 s (21 s before the
+    // freshness fixes) that rebuilding the full index cost on SaveYourSkin.
+    akr_core::store::sync_search(path, &session.ledger, &stamp)
+        .map(|_| ())
+        .map_err(|error| EnvError::new(error.code.as_str(), error.message))
+}
 
-    // Search is a read of the ledger, but its SQLite index is explicitly disposable.
-    // Rebuild only that cache: never the lock, generated views, or source records.
-    session.attach_lock();
-    let model = session.resolve();
-    let diagnostics = session.diagnostics(&model);
-    let queue = session.review_queue();
-    index_build(session, &model, &queue, &diagnostics)?;
+/// What the search cache is current against, for this binary and this ledger.
+#[cfg(feature = "fts5")]
+fn search_stamp(source_graph: &str) -> akr_core::store::SearchStamp<'_> {
+    akr_core::store::SearchStamp {
+        tool: TOOL_VERSION,
+        grammar: GRAMMAR_VERSION,
+        vocabulary: VOCABULARY_VERSION,
+        source_graph,
+    }
+}
+
+/// Brings the search cache in line with the ledger after `akr build` wrote the full index,
+/// so the first search after a build is already warm.
+#[cfg(feature = "fts5")]
+fn search_index_build(session: &Session) -> Result<(), EnvError> {
+    if session.global.no_rebuild {
+        return Ok(());
+    }
+    let path = akr_core::store::search_cache_path(&session.akr_dir);
+    let source_graph = session.source_graph();
+    akr_core::store::sync_search(&path, &session.ledger, &search_stamp(&source_graph))
+        .map(|_| ())
+        .map_err(|error| EnvError::new(error.code.as_str(), error.message))
+}
+
+#[cfg(not(feature = "fts5"))]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "same signature as the fts5 build, so the caller has no cfg in it"
+)]
+fn search_index_build(_session: &Session) -> Result<(), EnvError> {
     Ok(())
 }
 
@@ -3269,7 +3297,7 @@ fn search(
         states: states.to_vec(),
         limit: fetch_limit,
     };
-    let path = akr_core::store::cache_path(&session.akr_dir);
+    let path = akr_core::store::search_cache_path(&session.akr_dir);
     ensure_search_index(session, &path)?;
     let mut hits = akr_core::store::search(&path, &request)
         .map_err(|error| EnvError::new(error.code.as_str(), error.message))?;
@@ -3831,6 +3859,7 @@ fn search(
     _raw_fts: bool,
     _kinds: &[String],
     _states: &[String],
+    _slot: Option<&str>,
     _limit: Option<usize>,
 ) -> Result<Output, EnvError> {
     Err(EnvError::new(

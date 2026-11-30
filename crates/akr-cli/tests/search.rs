@@ -35,8 +35,10 @@ fn empty_query_lists_filtered_heads_in_stable_order() {
     );
 }
 
+/// The cache search ranks from. The full-text table moved here from `index.sqlite` in
+/// index schema version 3, so it is the one these tests degrade.
 fn cache(example: &Example) -> std::path::PathBuf {
-    example.root().join(".akr/cache/index.sqlite")
+    example.root().join(".akr/cache/search.sqlite")
 }
 
 // -------------------------------------------------------------------------------------
@@ -433,7 +435,7 @@ fn a_write_between_build_and_search_refreshes_before_answering() {
 fn no_rebuild_refuses_a_stale_search_without_touching_the_cache() {
     let example = Example::materialise("search-no-rebuild");
     assert_eq!(example.run(&["build"]).code, 0);
-    let cache = example.root().join(".akr/cache/index.sqlite");
+    let cache = cache(&example);
     let before = std::fs::read(&cache).expect("built cache");
 
     let wrote = example.run(&[
@@ -459,4 +461,84 @@ fn no_rebuild_refuses_a_stale_search_without_touching_the_cache() {
         refused.output()
     );
     assert_eq!(std::fs::read(&cache).expect("unchanged cache"), before);
+}
+
+// -------------------------------------------------------------------------------------
+// The search cache is the ledger's, not the full index's.
+// -------------------------------------------------------------------------------------
+
+/// Every row search ranks is a live revision the full index also holds, in the same state,
+/// and every live revision from a file is ranked. The two caches are built by different
+/// paths (the search one without git or the resolved model), so this is what holds them
+/// to one answer.
+#[test]
+fn the_search_cache_ranks_exactly_the_live_revisions_of_the_full_index() {
+    let example = Example::materialise("search-cache-agrees");
+    assert_eq!(example.run(&["build"]).code, 0);
+
+    let search = rusqlite::Connection::open(cache(&example)).expect("the search cache opens");
+    let mut ranked: Vec<(String, i64, String)> = search
+        .prepare("SELECT key, rev, state FROM records_fts ORDER BY key, rev")
+        .expect("query")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .expect("rows")
+        .map(|row| row.expect("row"))
+        .collect();
+    ranked.sort();
+
+    let index = rusqlite::Connection::open(example.root().join(".akr/cache/index.sqlite"))
+        .expect("the full index opens");
+    let mut live: Vec<(String, i64, String)> = index
+        .prepare(
+            "SELECT r.key, r.rev, r.state FROM revisions r \
+             JOIN records k ON k.key = r.key WHERE r.live = 1 ORDER BY r.key, r.rev",
+        )
+        .expect("query")
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .expect("rows")
+        .map(|row| row.expect("row"))
+        .collect();
+    live.sort();
+
+    assert!(
+        ranked.len() > 30,
+        "too few rows to prove anything: {}",
+        ranked.len()
+    );
+    assert_eq!(ranked, live);
+}
+
+/// The point of the split: after a write, search refreshes its own cache from the ledger
+/// and leaves the full index — git facts, freshness, resolution — for `akr build`.
+#[test]
+fn a_search_after_a_write_refreshes_only_the_search_cache() {
+    let example = Example::materialise("search-cache-only");
+    assert_eq!(example.run(&["build"]).code, 0);
+    let index = example.root().join(".akr/cache/index.sqlite");
+    let index_before = std::fs::read(&index).expect("built index");
+    let search_before = std::fs::read(cache(&example)).expect("built search cache");
+
+    let wrote = example.run(&[
+        "papercut",
+        "-m",
+        "codex",
+        "a friction only the search cache should pick up",
+        "--namespace",
+        "sys",
+    ]);
+    assert_eq!(wrote.code, 0, "{}", wrote.output());
+
+    let found = example.run(&["search", "friction only the search cache"]);
+    assert_eq!(found.code, 0, "{}", found.output());
+    assert!(found.stdout.contains("papercut"), "{}", found.stdout);
+    assert_ne!(
+        std::fs::read(cache(&example)).expect("search cache"),
+        search_before,
+        "the search cache was not refreshed"
+    );
+    assert_eq!(
+        std::fs::read(&index).expect("full index"),
+        index_before,
+        "search rebuilt the full index"
+    );
 }

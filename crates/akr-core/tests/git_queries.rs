@@ -94,6 +94,70 @@ fn repo_opening_ancestry_merges_and_rewrite_errors() {
 }
 
 #[test]
+fn merge_base_all_agrees_with_the_pairwise_fold() {
+    let mut repo = TempRepo::new("git-merge-base-all");
+    let root = commit(&repo.commit_file("a.txt", "0\n", "root"));
+    let c1 = commit(&repo.commit_file("a.txt", "1\n", "c1"));
+    repo.branch("side");
+    let side = commit(&repo.commit_file("side.txt", "side\n", "side"));
+    repo.checkout("main");
+    let c2 = commit(&repo.commit_file("a.txt", "2\n", "c2"));
+    let merged = commit(&repo.merge("side"));
+    let c3 = commit(&repo.commit_file("a.txt", "3\n", "c3"));
+    let git = Repository::open(repo.root()).expect("opens");
+
+    let fold = |commits: &[Commit]| {
+        let mut base: Option<Commit> = None;
+        for next in commits {
+            base = match base {
+                None => Some(next.clone()),
+                Some(current) => match git.merge_base(&current, next).expect("merge-base") {
+                    Some(found) => Some(found),
+                    None => return None,
+                },
+            };
+        }
+        base
+    };
+    let cases: [&[Commit]; 6] = [
+        &[],
+        std::slice::from_ref(&c2),
+        // A chain, in either order, bounds at its oldest member.
+        &[c3.clone(), c1.clone(), merged.clone()],
+        &[c1.clone(), c3.clone(), c2.clone()],
+        // Siblings bound at their fork, whatever else is listed.
+        &[side.clone(), c2.clone()],
+        &[
+            c3.clone(),
+            side.clone(),
+            c2.clone(),
+            side.clone(),
+            root.clone(),
+        ],
+    ];
+    for commits in cases {
+        assert_eq!(
+            git.merge_base_all(commits).expect("octopus"),
+            fold(commits),
+            "{commits:?}"
+        );
+    }
+    assert_eq!(
+        git.merge_base_all(&[side.clone(), c2.clone()]).expect("q"),
+        Some(c1.clone())
+    );
+
+    // A commit from an unrelated history leaves no common ancestor: unbounded.
+    repo.orphan("elsewhere");
+    let stranger = commit(&repo.commit_file("b.txt", "b\n", "unrelated root"));
+    let git = Repository::open(repo.root()).expect("reopens");
+    assert_eq!(
+        git.merge_base_all(&[c3, stranger]).expect("unrelated"),
+        None
+    );
+}
+
+#[test]
 fn reviewed_rewrite_pairs_resolve_git_queries_to_the_replacement() {
     let mut repo = TempRepo::new("rewrite-map");
     repo.commit_file("base.txt", "base\n", "base");

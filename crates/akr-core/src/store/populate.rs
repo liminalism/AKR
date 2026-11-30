@@ -13,6 +13,8 @@
 
 use super::{IndexError, IndexInputs, IndexStats, codes, ddl, has_fts5, meta_rows};
 use crate::diagnostics::{Diagnostic, Subject};
+#[cfg(feature = "fts5")]
+use crate::model::Ledger;
 use crate::model::{ContentSlot, ContentValue, Record, RevisionId, ScopeTerm};
 use crate::resolve::RefSite;
 use rusqlite::{Connection, Transaction, params};
@@ -46,14 +48,6 @@ fn write_failed(what: &str, error: &rusqlite::Error) -> IndexError {
     }
 }
 
-#[cfg(feature = "fts5")]
-fn fts_failed(error: &rusqlite::Error) -> IndexError {
-    IndexError {
-        code: codes::I021,
-        message: format!("cannot build records_fts: {error}"),
-    }
-}
-
 /// Drops every object, so a schema bump needs no migration path (D-019).
 ///
 /// Foreign keys go off for the duration. They are declared `ON` by the DDL and enforced
@@ -61,7 +55,7 @@ fn fts_failed(error: &rusqlite::Error) -> IndexError {
 /// its children — and there is no drop order that satisfies a schema with cycles in it,
 /// only one that happens to work until the schema changes. Turning them off is the honest
 /// version of "none of these tables is about to exist".
-fn drop_everything(connection: &Connection) -> Result<(), IndexError> {
+pub(super) fn drop_everything(connection: &Connection) -> Result<(), IndexError> {
     connection
         .execute_batch("PRAGMA foreign_keys = OFF")
         .map_err(|error| write_failed("cannot suspend foreign keys", &error))?;
@@ -441,7 +435,12 @@ fn write_all(tx: &Transaction, inputs: &IndexInputs) -> Result<IndexStats, Index
         .map_err(|error| write_failed("cannot write diagnostics", &error))?;
     }
 
-    let indexed = write_full_text(tx, inputs)?;
+    // The rows themselves are `search.sqlite`'s (`spec/schema/search.sql`); the full index
+    // only reports how many there are, so `akr build` and `akr check` read as before.
+    #[cfg(feature = "fts5")]
+    let indexed = search_rows(ledger).len();
+    #[cfg(not(feature = "fts5"))]
+    let indexed = 0;
 
     // Step 4: the invariants. Both are about stage E rather than about the ledger, which
     // is why they are internal-error codes and not validation rules.
@@ -476,15 +475,31 @@ fn write_all(tx: &Transaction, inputs: &IndexInputs) -> Result<IndexStats, Index
     })
 }
 
-/// Populates `records_fts` from live revisions only.
+/// One row of the search cache's `records_fts`, in the order it is inserted.
+#[cfg(feature = "fts5")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SearchRow {
+    pub key: String,
+    pub rev: u32,
+    pub kind: &'static str,
+    pub state: &'static str,
+    pub title: String,
+    pub body: String,
+    pub claims: String,
+    pub aliases: String,
+}
+
+/// What search ranks: every live revision that came from a file, in `(key, rev)` order.
 ///
 /// Live only, because search ranks what is current: a superseded revision that outranked
 /// its successor would be the surface teaching an agent to cite retired knowledge.
+///
+/// A function of the parsed ledger alone — no git fact, freshness verdict or resolution
+/// enters a row — which is what lets the search cache be rebuilt without them.
 #[cfg(feature = "fts5")]
-fn write_full_text(tx: &Transaction, inputs: &IndexInputs) -> Result<usize, IndexError> {
-    let model = inputs.model;
-    let mut rows = 0usize;
-    for record in sorted(model.ledger().records()) {
+pub(super) fn search_rows(ledger: &Ledger) -> Vec<SearchRow> {
+    let mut rows = Vec::new();
+    for record in sorted(ledger.records()) {
         if record.file.is_none() || !record.is_live() {
             continue;
         }
@@ -505,32 +520,18 @@ fn write_full_text(tx: &Transaction, inputs: &IndexInputs) -> Result<usize, Inde
             body.push('\n');
             body.push_str(&entry);
         }
-        tx.execute(
-            "INSERT INTO records_fts (key, rev, kind, title, body, claims, aliases) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                record.id.key.to_string(),
-                i64::from(record.id.revision),
-                record.kind.name(),
-                record.title,
-                body,
-                claims,
-                aliases,
-            ],
-        )
-        .map_err(|error| fts_failed(&error))?;
-        rows += 1;
+        rows.push(SearchRow {
+            key: record.id.key.to_string(),
+            rev: record.id.revision,
+            kind: record.kind.name(),
+            state: record.state.name(),
+            title: record.title.clone(),
+            body,
+            claims,
+            aliases,
+        });
     }
-    Ok(rows)
-}
-
-#[cfg(not(feature = "fts5"))]
-#[expect(
-    clippy::unnecessary_wraps,
-    reason = "same signature as the fts5 build, so the caller has no cfg in it"
-)]
-fn write_full_text(_tx: &Transaction, _inputs: &IndexInputs) -> Result<usize, IndexError> {
-    Ok(0)
+    rows
 }
 
 fn check_count(tx: &Transaction, table: &str, expected: usize) -> Result<(), IndexError> {

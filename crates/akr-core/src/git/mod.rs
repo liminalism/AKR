@@ -374,6 +374,11 @@ impl RangeGraph {
 /// threshold the pairwise form stays cheaper, which is what a small ledger wants.
 const REACHABILITY_PROBE_LIMIT: u32 = 3;
 
+/// How many commits one `merge-base --octopus` is given besides the running base.
+///
+/// Keeps the command line well inside Windows' 32 767-character limit (41 bytes a hash).
+const OCTOPUS_CHUNK: usize = 500;
+
 /// Pathspecs V-105 must not search. Ledger self-quotes, generated views, agent
 /// scratch, and data dumps that quote commands from when a since-deleted test still
 /// existed. Counting those as source hides a true phantom, and `git grep -o` over
@@ -875,6 +880,49 @@ impl Repository {
             Err(GitError::CommandFailed { .. }) => Ok(None),
             Err(other) => Err(other),
         }
+    }
+
+    /// A common ancestor of every commit in `commits`, or `None` when two of them share
+    /// no history.
+    ///
+    /// The same answer as folding [`Self::merge_base`] over the list, in one
+    /// `merge-base --octopus` per [`OCTOPUS_CHUNK`] commits rather than one or two
+    /// ancestry processes per commit. Freshness folded pairwise to find the lower bound of
+    /// its range walk, and on SYS that was 403 `merge-base --is-ancestor` spawns — 18 s of
+    /// a 36 s search after one ledger write. Any common ancestor is a correct bound there:
+    /// a commit below it is an ancestor of every observation, so no record needs it.
+    ///
+    /// # Errors
+    /// [`GitError::CommandFailed`] when git cannot run `merge-base`.
+    pub fn merge_base_all(&self, commits: &[Commit]) -> Result<Option<Commit>, GitError> {
+        let mut distinct: Vec<Commit> = Vec::new();
+        let mut seen = BTreeSet::new();
+        for commit in commits {
+            let canonical = self.canonical_commit(commit);
+            if seen.insert(canonical.as_str().to_owned()) {
+                distinct.push(canonical);
+            }
+        }
+        let Some((first, rest)) = distinct.split_first() else {
+            return Ok(None);
+        };
+        let mut base = first.clone();
+        for chunk in rest.chunks(OCTOPUS_CHUNK) {
+            let mut args = vec!["merge-base", "--octopus", base.as_str()];
+            args.extend(chunk.iter().map(Commit::as_str));
+            let text = match self.run(&args) {
+                Ok(text) => text,
+                // Exit 1 means some pair shares no history (no common ancestor).
+                Err(GitError::CommandFailed { .. }) => return Ok(None),
+                Err(other) => return Err(other),
+            };
+            let line = text.lines().next().map(str::trim).unwrap_or_default();
+            if line.is_empty() {
+                return Ok(None);
+            }
+            base = Commit::new(line).map_err(GitError::from)?;
+        }
+        Ok(Some(base))
     }
 
     /// Direct parents of `commit`, memoised.

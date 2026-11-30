@@ -167,30 +167,15 @@ pub fn derive(
     // 3. One bulk query over the widest range any record cares about.
     //    When observations come from incomparable merged branches, lower the bound to
     //    their merge-base so commits on every merged side are included.
-    let mut oldest: Option<Commit> = None;
-    let mut unbounded = false;
-    for candidate in watched.iter().filter_map(|r| observed_at(r)) {
-        if !repository.contains(candidate) {
-            continue;
-        }
-        if unbounded {
-            continue;
-        }
-        oldest = match oldest {
-            Some(current) if repository.is_descendant(&current, candidate)? => {
-                Some(candidate.clone())
-            }
-            Some(current) if repository.is_descendant(candidate, &current)? => Some(current),
-            Some(current) => match repository.merge_base(&current, candidate)? {
-                Some(base) => Some(base),
-                None => {
-                    unbounded = true;
-                    None
-                }
-            },
-            None => Some(candidate.clone()),
-        };
-    }
+    //    Any common ancestor of every observation is a correct bound, so one octopus
+    //    merge-base replaces a pairwise fold that cost a process or two per record.
+    let candidates: Vec<Commit> = watched
+        .iter()
+        .filter_map(|r| observed_at(r))
+        .filter(|candidate| repository.contains(candidate))
+        .cloned()
+        .collect();
+    let oldest = repository.merge_base_all(&candidates)?;
     let touches = repository.touches_in(oldest.as_ref(), head)?;
     // Step 4 asks, per record, whether its observation already contains each touching
     // commit. Every one of those commits is in the range just walked.

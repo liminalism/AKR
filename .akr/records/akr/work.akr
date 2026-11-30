@@ -2783,6 +2783,42 @@ record akr.work.post-commit-validation/2 : work {
     supersedes [ @akr.work.post-commit-validation/1 ]
 }
 
+record akr.work.post-write-search-cost/1 : work {
+    title "The first search after a ledger write took 21 s on SYS; most of it was freshness, not search"
+    state proposed
+    scope [ path "crates/akr-core/src/freshness/**", path "crates/akr-core/src/git/**" ]
+    intent """
+        Agents feel AKR as slow exactly when they have just written: the next search rebuilds the stale index and recomputes freshness. Bring that path on large ledgers down to a few seconds without changing any output, so the slowness is not mistaken for a search-engine problem and fixed in the wrong place.
+        """
+    trace [
+        "Asked while scoping a unified MCP: does DustRAG indexing fix slow AKR search? Measured first; warm search is 0.3 s on SYS, only the post-write stale path is slow.",
+        "Freshness folded observed_at commits pairwise to bound its range walk; each candidate was a new commit, so the probe-limit walk never fired. One octopus merge-base replaces it.",
+        "Any common ancestor is a correct lower bound: commits below it are ancestors of every observation, so the review queue is unchanged. Verified byte-identical on SYS, AKR, nofurthercontact.",
+        "The remaining in-process time was not the ~15 s the git shim suggested; the shim doubled spawn cost. Clean phases: review_queue 2.4 s, index_build 1.5 s.",
+        "Memoising glob matches per distinct glob made review_queue slower: SYS globs are mostly per-record, and the old loop's early exit was cheaper. Reverted.",
+        "glob::matches allocated segment and char vectors per call across ~10^8 glob-touch pairs. A zero-allocation literal-prefix rejection keeps semantics and cut review_queue to ~0.8 s.",
+        "Result on a full SYS clone: first search after a write 21.5 s to 2.9 s. index_build (~1.4 s, full FTS repopulate) is the next cost, left for later.",
+        "Index rebuild on SYS is ~0.85 s: revision inserts 280 ms, integrity_check 122 ms, commit 86 ms, relations 87 ms; populate.rs never reuses prepared statements.",
+        "Asked a Fable advisor through an advisor handoff packet before choosing between cheap insert fixes and not rebuilding the cache on the search path at all.",
+        "Advisor found search reads only records_fts and revision state; no other code reads index.sqlite (verified by grep). So the 14-table rebuild on the search path is unnecessary.",
+        "Advisor measured statement reuse as noise and quick_check as 55 ms; both dropped. Proposed lever: a separate FTS-only cache keyed on the source-graph hash, like sources.sqlite.",
+        "Moved records_fts out of index.sqlite rather than duplicating it: one copy, and the tests that degrade the ranker point at one file.",
+        "The no-FTS build did not compile at HEAD: the search stub lacked the slot argument. Fixed it to verify the degraded path; one secrets test still assumes FTS there.",
+        "Measured after the split on SYS: first search after a write 0.36-0.68 s. Warm context took 18.6 s and review-queue 15 s, so those are now AKR's real latency."
+    ]
+    acceptance {
+        check suite {
+            statement """
+                The whole workspace test suite passes, including the merge-base and glob-guard equivalence tests.
+                """
+            method command
+            command "cargo test --workspace"
+        }
+    }
+    supported_by [ @akr.observation.post-write-search-ancestry-spawns ]
+    author "dk"
+}
+
 record akr.work.private-secret-citations/1 : work {
     title "Keep developer secrets local and cite them safely from the public ledger"
     state superseded

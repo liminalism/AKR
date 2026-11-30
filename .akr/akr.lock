@@ -5,8 +5,7 @@ build {
     tool "akr 0.8.1"
     grammar "0.1"
     vocabulary "0.3"
-    commit git:24d72b5b3e726175dae5a2f9ac9a86dc30836060
-    source_graph "sha256:5f9b3eb06acaefdd298b5186d9592195c0fdde46c26df89337104adeff7acfac"
+    source_graph "sha256:f32a99105fbe53d5e862d1bfd3b06fb485aed637dedeb1328802f64c549137c6"
 }
 
 source ".akr/project.akr" {
@@ -20,8 +19,8 @@ source ".akr/records/akr/assessments.akr" {
 }
 
 source ".akr/records/akr/decisions.akr" {
-    hash "sha256:3b7a4ed6aa700dbbdf9a5fd48b220e9e9991e5879dd2832afe60204939904299"
-    records 46
+    hash "sha256:0e082358f50c889eb07e48bd5c9de4877fd3c91f17ede1723c91c16983958144"
+    records 47
 }
 
 source ".akr/records/akr/evidence.akr" {
@@ -35,8 +34,8 @@ source ".akr/records/akr/milestones.akr" {
 }
 
 source ".akr/records/akr/observations.akr" {
-    hash "sha256:14d5d84a7ced07333c646fc1e6d81f6b2975feb70646a3196a19d7c740bf6597"
-    records 11
+    hash "sha256:56769fc887b60df0a12759e3d9b12b099842323e26f50efaed5e7f18868edf9d"
+    records 13
 }
 
 source ".akr/records/akr/papercuts.akr" {
@@ -50,8 +49,8 @@ source ".akr/records/akr/requirements.akr" {
 }
 
 source ".akr/records/akr/work.akr" {
-    hash "sha256:5968f18bcac6caf94228a7529d8d84219b7b2c3668f8c49ae06e659cc217b2fa"
-    records 85
+    hash "sha256:086cde09457b32cbef2718a4e65dec7d0b8035e02161fc65e078c8076fcd3cf2"
+    records 86
 }
 
 resolution @akr.assessment.papercut-reconciliation-2026-08-27/1 {
@@ -172,6 +171,12 @@ resolution @akr.decision.query-words-dirty-tree-ancestry/2 {
     slot supported_by
     to @akr.evidence.sister-papercut-fixes/1
     hash "sha256:5759b4db139bb1216a32d630262c67b5910061d0dbd177510d973ce7e5cfe998"
+}
+
+resolution @akr.decision.search-cache-separate-from-index/1 {
+    slot supported_by
+    to @akr.observation.post-write-search-ancestry-spawns/2
+    hash "sha256:aa1cc5edfa1555bcbcbafff1531d927a757c07c8734d28c4c7c56b707286fa0c"
 }
 
 resolution @akr.work.diagnostic-text-sweep/1 {
@@ -436,6 +441,12 @@ resolution @akr.work.post-commit-validation/2 {
     slot implements
     to @akr.decision.post-commit-validation/1
     hash "sha256:52788211fba3a8c58d860e6e3eb46c566468ebc1f4f5c0b663c885e473cc95b7"
+}
+
+resolution @akr.work.post-write-search-cost/1 {
+    slot supported_by
+    to @akr.observation.post-write-search-ancestry-spawns/2
+    hash "sha256:aa1cc5edfa1555bcbcbafff1531d927a757c07c8734d28c4c7c56b707286fa0c"
 }
 
 resolution @akr.work.propose-dry-run-introspection/1 {
@@ -1302,6 +1313,16 @@ seal @akr.observation.ledger-merges-forced-linear-history/1 {
 seal @akr.observation.ledgers-restate-diffs-not-reasons/1 {
     state verified
     hash "sha256:c54e30dd5b11f5ed06e45c3190a0d9b358498c2bd9283361379ec91f0b04fcc0"
+}
+
+seal @akr.observation.post-write-search-ancestry-spawns/1 {
+    state superseded
+    hash "sha256:7b8fa70a00b6f9ebba4948b4a872f62edc9a14d9018f88e0d9f4f96eedbe1559"
+}
+
+seal @akr.observation.post-write-search-ancestry-spawns/2 {
+    state verified
+    hash "sha256:aa1cc5edfa1555bcbcbafff1531d927a757c07c8734d28c4c7c56b707286fa0c"
 }
 
 seal @akr.observation.sys-build-cost-breakdown/1 {
