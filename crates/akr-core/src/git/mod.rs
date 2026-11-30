@@ -333,36 +333,57 @@ struct RangeGraph {
     range: String,
     /// The excluded lower bound, when there is one.
     from: Option<String>,
+    /// The range's top, the commit the walk started from.
+    to: String,
     /// Commit in the range -> its parents (in or out of the range).
     parents: BTreeMap<String, Vec<String>>,
-    /// Commit -> its ancestors inside the range, computed on first ask.
+    /// Commit -> its ancestors among the known commits, computed on first ask.
     ancestors: BTreeMap<String, BTreeSet<String>>,
+    /// Commits outside the range, with their parents: what some off-range tips reach that
+    /// neither `from` nor the range's top does. See [`Repository::prime_off_range`].
+    ///
+    /// Kept apart from `parents` on purpose: `parents`' keys are the range's commit set,
+    /// which [`Repository::cached_touches`] reads as the commits whose paths to list, so
+    /// adding these there would add touches from outside the range. Only
+    /// [`Self::reaches`] reads this map.
+    outside: BTreeMap<String, Vec<String>>,
+    /// Every tip [`Repository::prime_off_range`] has already listed or tried, so a tip
+    /// it could not place is not walked again.
+    outside_tips: BTreeSet<String>,
 }
 
 impl RangeGraph {
-    /// Whether `ancestor` is reachable from `descendant`, when both lie in the range.
+    /// Whether this graph lists `commit`, in the range or outside it.
+    fn knows(&self, commit: &str) -> bool {
+        self.parents.contains_key(commit) || self.outside.contains_key(commit)
+    }
+
+    /// Whether `ancestor` is reachable from `descendant`, when both are listed.
     ///
-    /// Exact without leaving the range: every commit on a path from `descendant` down to
-    /// `ancestor` descends from `ancestor`, so none of them is reachable from `from` —
-    /// that would make `ancestor` reachable from it too — and all of them lie in the
-    /// range. `from` itself answers too: everything it reaches is outside the range.
-    /// `None` for any other commit outside it, which this graph cannot answer.
+    /// Exact without leaving the listed commits: every commit on a path from
+    /// `descendant` down to `ancestor` descends from `ancestor`, so none of them is
+    /// reachable from `from` — that would make `ancestor` reachable from it too. Each of
+    /// them is reachable from `descendant`, so it is reachable either from the range's top
+    /// (and lies in the range) or from an off-range tip and not from the top (and lies in
+    /// `outside`). `from` itself answers too: nothing listed is reachable from it. `None`
+    /// for any commit neither part lists, which this graph cannot answer.
     fn reaches(&mut self, descendant: &str, ancestor: &str) -> Option<bool> {
-        if !self.parents.contains_key(ancestor) {
+        if !self.knows(ancestor) {
             return None;
         }
         if self.from.as_deref() == Some(descendant) {
             return Some(false);
         }
-        if !self.parents.contains_key(descendant) {
+        if !self.knows(descendant) {
             return None;
         }
         if !self.ancestors.contains_key(descendant) {
             let mut seen = BTreeSet::new();
             let mut stack = vec![descendant.to_owned()];
             while let Some(commit) = stack.pop() {
-                for parent in self.parents.get(&commit).into_iter().flatten() {
-                    if self.parents.contains_key(parent) && seen.insert(parent.clone()) {
+                let parents = self.parents.get(&commit).or(self.outside.get(&commit));
+                for parent in parents.into_iter().flatten() {
+                    if self.knows(parent) && seen.insert(parent.clone()) {
                         stack.push(parent.clone());
                     }
                 }
@@ -1086,9 +1107,75 @@ impl Repository {
             memo.range = Some(RangeGraph {
                 range,
                 from,
+                to: to.as_str().to_owned(),
                 parents,
-                ancestors: BTreeMap::new(),
+                ..RangeGraph::default()
             });
+        });
+    }
+
+    /// Extends the primed range's ancestry answers to `tips` that lie outside it.
+    ///
+    /// Freshness asks whether each record's `observed_at` already contains each commit
+    /// that touched a watched path. An `observed_at` on a branch `HEAD` never merged is in
+    /// no range walk, so each such question cost a `merge-base --is-ancestor`, and after
+    /// three of them a full `rev-list` of that commit's history: 235 ms on SYS for one
+    /// stray observation. One `rev-list --parents <tips> ^from ^to` lists everything those
+    /// tips reach that the range does not hold and `from` does not reach, which is exactly
+    /// what [`RangeGraph::reaches`] needs to answer about them.
+    ///
+    /// Memo: the listing lives in the [`RangeGraph`] of the primed range, so its key is
+    /// that range plus the tips asked about; priming another range discards it with the
+    /// graph, and a tip not yet asked about is listed on the next call. The answers are
+    /// exact, so they do not depend on which caller asked first. Best effort: when the walk
+    /// fails nothing is recorded and the pairwise form keeps answering.
+    pub fn prime_off_range(&self, tips: &[Commit]) {
+        let canonical: BTreeSet<String> = tips
+            .iter()
+            .map(|tip| self.canonical_commit(tip).as_str().to_owned())
+            .collect();
+        let Some((from, to, wanted)) = self.memo(|memo| {
+            let graph = memo.range.as_mut()?;
+            let wanted: Vec<String> = canonical
+                .iter()
+                .filter(|tip| !graph.knows(tip) && graph.from.as_ref() != Some(*tip))
+                .filter(|tip| !graph.outside_tips.contains(*tip))
+                .cloned()
+                .collect();
+            graph.outside_tips.extend(wanted.iter().cloned());
+            Some((graph.from.clone(), graph.to.clone(), wanted))
+        }) else {
+            return;
+        };
+        if wanted.is_empty() {
+            return;
+        }
+        let exclusions: Vec<String> = from
+            .iter()
+            .chain(std::iter::once(&to))
+            .map(|commit| format!("^{commit}"))
+            .collect();
+        let revisions = wanted.iter().chain(&exclusions).map(String::as_str);
+        let Ok(text) = self.run_revisions(&["rev-list", "--parents"], revisions) else {
+            return;
+        };
+        let mut outside = BTreeMap::new();
+        for line in text.lines() {
+            let mut hashes = line.split_whitespace().map(ToOwned::to_owned);
+            if let Some(commit) = hashes.next() {
+                outside.insert(commit, hashes.collect::<Vec<_>>());
+            }
+        }
+        self.memo(|memo| {
+            let Some(graph) = memo.range.as_mut() else {
+                return;
+            };
+            // Another thread may have primed a different range meanwhile; this listing
+            // excluded the old bounds and must not be read against new ones.
+            if graph.from != from || graph.to != to {
+                return;
+            }
+            graph.outside.extend(outside);
         });
     }
 

@@ -180,6 +180,9 @@ pub fn derive(
     // Step 4 asks, per record, whether its observation already contains each touching
     // commit. Every one of those commits is in the range just walked.
     repository.prime_range(oldest.as_ref(), head);
+    // An observation on a branch `HEAD` never merged lies outside that range, and so does
+    // every question asked about it; list what those observations reach in one walk too.
+    repository.prime_off_range(&candidates);
 
     // 4. Per record. Both conditions are tested, and a matched watch is reported in
     //    preference to a passed date: a moved path names the change to look at, where a

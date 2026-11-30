@@ -870,6 +870,127 @@ fn primed_commit_counts_equal_the_rev_list_ranges() {
     );
 }
 
+/// Ancestry answered from a primed range plus its off-range listing equals git's.
+///
+/// `prime_off_range` lists what observations on unmerged branches reach, so that
+/// freshness can ask about them without a `merge-base` each. Every ordered pair over a
+/// history with a merged branch, an unmerged branch, an unmerged octopus merge and the
+/// commits below the range's lower bound is held to `rev-list <descendant>`, with and
+/// without a lower bound, and with a tip git does not know spoiling the listing. The
+/// listing must also leave the range's own commit set alone: touches over the range are
+/// unchanged by it.
+#[test]
+fn off_range_ancestry_equals_the_rev_list_answer() {
+    let mut repo = TempRepo::new("git-off-range");
+    let root = commit(&repo.commit_file(
+        "a.txt", "0
+", "root",
+    ));
+    let m1 = commit(&repo.commit_file(
+        "a.txt", "1
+", "m1",
+    ));
+    repo.branch("side");
+    let s1 = commit(&repo.commit_file(
+        "side.txt", "1
+", "s1",
+    ));
+    repo.branch("loose");
+    let o1 = commit(&repo.commit_file(
+        "loose.txt",
+        "1
+",
+        "o1",
+    ));
+    let o2 = commit(&repo.commit_file(
+        "a.txt", "loose
+", "o2",
+    ));
+    repo.checkout("side");
+    let s2 = commit(&repo.commit_file(
+        "side.txt", "2
+", "s2",
+    ));
+    repo.checkout("main");
+    let m2 = commit(&repo.commit_file(
+        "a.txt", "2
+", "m2",
+    ));
+    repo.branch("x");
+    let x1 = commit(&repo.commit_file(
+        "x.txt", "1
+", "x1",
+    ));
+    repo.checkout("main");
+    repo.branch("y");
+    let y1 = commit(&repo.commit_file(
+        "y.txt", "1
+", "y1",
+    ));
+    repo.checkout("main");
+    repo.branch("oct");
+    repo.git_output(&["merge", "--quiet", "--no-ff", "-m", "octopus", "x", "y"]);
+    let oct = commit(&repo.rev_parse("HEAD"));
+    repo.checkout("main");
+    let merged = commit(&repo.merge("side"));
+    let head = commit(&repo.commit_file(
+        "a.txt", "3
+", "head",
+    ));
+
+    let all = [
+        &root, &m1, &s1, &s2, &o1, &o2, &m2, &x1, &y1, &oct, &merged, &head,
+    ];
+    let reach: Vec<std::collections::BTreeSet<String>> = all
+        .iter()
+        .map(|c| {
+            repo.git_output(&["rev-list", c.as_str()])
+                .lines()
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .collect();
+    let absent = commit("0123456789abcdef0123456789abcdef01234567");
+    let tip_sets: [Vec<Commit>; 3] = [
+        vec![
+            o2.clone(),
+            oct.clone(),
+            s1.clone(),
+            root.clone(),
+            head.clone(),
+        ],
+        vec![o1.clone(), x1.clone()],
+        vec![o2.clone(), absent],
+    ];
+    for from in [Some(&m1), Some(&m2), None] {
+        for tips in &tip_sets {
+            let primed = Repository::open(repo.root()).expect("opens");
+            primed.prime_range(from, &head);
+            let range_touches = primed.touches_in(from, &head).expect("touches");
+            primed.prime_off_range(tips);
+            primed.prime_off_range(tips);
+            for (d, descendant) in all.iter().enumerate() {
+                for ancestor in &all {
+                    assert_eq!(
+                        primed.is_descendant(descendant, ancestor).expect("primed"),
+                        reach[d].contains(ancestor.as_str()),
+                        "{descendant} reaches {ancestor}? from {from:?}, tips {tips:?}"
+                    );
+                }
+            }
+            let plain = Repository::open(repo.root()).expect("opens");
+            assert_eq!(
+                primed.touches_in(from, &head).expect("touches"),
+                range_touches
+            );
+            assert_eq!(
+                range_touches,
+                plain.touches_in(from, &head).expect("touches")
+            );
+        }
+    }
+}
+
 /// The walks that read their commits from stdin print what the command-line form does.
 ///
 /// `parents_listing`, `topological_order` and `unreachable_from` pass their commits with
