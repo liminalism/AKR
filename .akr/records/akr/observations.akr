@@ -162,6 +162,47 @@ record akr.observation.post-write-search-ancestry-spawns/2 : observation {
     author "dk"
 }
 
+record akr.observation.remaining-read-cost-scoping-2026-11-30/1 : observation {
+    title "After the read-path fixes, 60–70% of a warm call on SYS is CPU repeated on unchanged files, and a cold run is 60% parsing history"
+    state superseded
+    statement """
+        Two scouts measured the SaveYourSkin clone at ed51ff2 with scratch builds; nothing below is implemented. Warm call: load ~230 ms (parse 60, canonical format 55, spans 25, sha 27); git facts 250–430 ms, of which working_maps is 147–290 ms of pure CPU (a second parse of every file plus per-record hashing); resolve 180–330 ms (validate_all 88–165); freshness 175–200 ms in a warm MCP. `parents_listing` passes 400 tips as argv to rev-list: with --stdin the same output takes 54–71 ms instead of 250–290 ms, twice per run (measured: review-queue 1.89 s to 1.63 s, identical output). Three is-ancestor probes plus a full rev-list (~235 ms) come from one observed_at commit outside the freshness range; three merge diff-trees cost ~246 ms. `akr start` builds a second resolved model only to read acceptance verdicts (~180 ms; prototype output identical). A per-process parsed-file memo keyed on path, file id and byte equality took a warm MCP context from 1.2–1.6 s to 0.60–0.96 s in a prototype, at 39 MB to 130 MB resident memory. `akr get` trace dating is ~0.86 s: ten cat-file spawns in a binary search. Cold run 28.6 s: fetching blobs 5.9 s, parse, format and hash of 540 MB of historical versions 17.3 s; parsing versions on threads gave 8–13 s with byte-identical fact files. Every fact entry is versioned by the tool version, though touches and touching entries are pure git output. A same-length edit defeats an mtime-and-length stamp, so the file memo must compare bytes.
+        """
+    observed_at git:ed51ff26a2f4606bc27cf74e0fb340e20c57678b
+    method instrumented
+    watches [
+        "crates/akr-core/src/git/**",
+        "crates/akr-core/src/resolve/**",
+        "crates/akr-core/src/cache/**",
+        "crates/akr-cli/src/session.rs",
+        "crates/akr-cli/src/handoff/**",
+        "crates/akr-mcp/src/**"
+    ]
+    confidence medium
+    author "dk"
+}
+
+record akr.observation.remaining-read-cost-scoping-2026-11-30/2 : observation {
+    title "After the read-path fixes, 60–70% of a warm call on SYS is CPU repeated on unchanged files, and a cold run is 60% parsing history"
+    state verified
+    statement """
+        Two scouts measured the SaveYourSkin clone at ed51ff2 with scratch builds; nothing below is implemented. Warm call: load ~230 ms (parse 60, canonical format 55, spans 25, sha 27); git facts 250–430 ms, of which working_maps is 147–290 ms of pure CPU (a second parse of every file plus per-record hashing); resolve 180–330 ms (validate_all 88–165); freshness 175–200 ms in a warm MCP. `parents_listing` passes 400 tips as argv to rev-list: with --stdin the same output takes 54–71 ms instead of 250–290 ms, twice per run (measured: review-queue 1.89 s to 1.63 s, identical output). Three is-ancestor probes plus a full rev-list (~235 ms) come from one observed_at commit outside the freshness range; three merge diff-trees cost ~246 ms. `akr start` builds a second resolved model only to read acceptance verdicts (~180 ms; prototype output identical). A per-process parsed-file memo keyed on path, file id and byte equality took a warm MCP context from 1.2–1.6 s to 0.60–0.96 s in a prototype, at 39 MB to 130 MB resident memory. `akr get` trace dating is ~0.86 s: ten cat-file spawns in a binary search. Cold run 28.6 s: fetching blobs 5.9 s, parse, format and hash of 540 MB of historical versions 17.3 s; parsing versions on threads gave 8–13 s with byte-identical fact files. Every fact entry is versioned by the tool version, though touches and touching entries are pure git output. A same-length edit defeats an mtime-and-length stamp, so the file memo must compare bytes.
+        """
+    observed_at git:ed51ff26a2f4606bc27cf74e0fb340e20c57678b
+    method instrumented
+    watches [
+        "crates/akr-core/src/git/**",
+        "crates/akr-core/src/resolve/**",
+        "crates/akr-core/src/cache.rs",
+        "crates/akr-cli/src/session.rs",
+        "crates/akr-cli/src/handoff/**",
+        "crates/akr-mcp/src/**"
+    ]
+    confidence medium
+    supersedes [ @akr.observation.remaining-read-cost-scoping-2026-11-30/1 ]
+    author "dk"
+}
+
 record akr.observation.sys-build-cost-breakdown/1 : observation {
     title "On SYS, most of every akr command's cost is re-deriving git history facts"
     state superseded

@@ -1119,6 +1119,42 @@ record akr.work.git-commit-takes-trailers/1 : work {
     author "dk"
 }
 
+record akr.work.git-side-read-cost/1 : work {
+    title "Cut the git-side cost of reads: stdin tip lists, off-range ancestry, merge diffs, trace dating, and the cold fact-cache build"
+    state proposed
+    scope [
+        path "crates/akr-core/src/cache.rs",
+        path "crates/akr-core/src/freshness/**",
+        path "crates/akr-core/src/git/**"
+    ]
+    intent """
+        After the read-path fixes, each warm command on a large ledger still spends about 0.7 s in git work that one walk or a fact entry can answer, `get` spends 0.86 s dating traces, and a fresh clone or a new release pays 28 s to rebuild facts that are mostly pure git output. Remove those without changing any output.
+        """
+    trace [
+        "Long revision lists go to git over stdin: on Windows, 400 commit ids on the command line cost about 250 ms per spawn and fail outright past about 790.",
+        "Off-range ancestry lives in a map only reaches() reads, because cached touches treats the keys of graph.parents as the range's commit set.",
+        "Merge-parent diffs persist only without replace refs or a shallow history, because both can change diff-tree output for the same commit ids.",
+        "The cold build runs two sequential rounds on one pool; a scout's nested pools contended. Timelines are still assembled in history order so cache files stay byte-identical.",
+        "Fact entries split into git-pure and definitional schemas, because stamping every entry with the tool version made every release pay a full cold rebuild.",
+        "The golden digest includes the next schema number, so refreshing it by copy-paste forces the bump; a forgotten bump would silently serve stale last_change answers.",
+        "Trace dating keeps one cat-file child with one request in flight, because write-everything-then-read deadlocked in this module before.",
+        "Adversarial review: a merge diff computed under a replace ref was persisted and outlived the ref, because the persistability verdict lived in the shared memo.",
+        "The verdict and loaded entry are now dropped per handle and re-asked before each write: replace refs move without touching HEAD or the working tree.",
+        "Review could not break the file memo over 288 server calls; left open, by choice: GIT_FORMAT has no guard, and cold-build peak memory rose from 1.1 to 1.4 GB."
+    ]
+    acceptance {
+        check suite {
+            statement """
+                The workspace test suite passes, including cached-versus-uncached equality tests for every new memo or fact entry.
+                """
+            method command
+            command "cargo test --workspace"
+        }
+    }
+    supported_by [ @akr.observation.remaining-read-cost-scoping-2026-11-30 ]
+    author "dk"
+}
+
 record akr.work.handoff-context-transport/1 : work {
     title "Generalise the advisor packet into an agent-to-agent context transport"
     state completed
@@ -1344,6 +1380,40 @@ record akr.work.import-drafts-land-as-live-work/1 : work {
         The general lesson is worth more than the fix: a state machine that edits in place cannot be
         asked "has anyone touched this?", and a predicate that assumes it can will be confidently wrong.
         """
+}
+
+record akr.work.in-process-read-cost/1 : work {
+    title "Stop re-parsing unchanged ledger files on every MCP call, and resolve once in akr start"
+    state proposed
+    scope [
+        path "crates/akr-cli/src/handoff/**",
+        path "crates/akr-cli/src/session.rs",
+        path "crates/akr-core/src/resolve/**",
+        path "crates/akr-mcp/src/**"
+    ]
+    intent """
+        A long-lived akr-mcp re-reads, re-parses and re-hashes every ledger file on each call, 60 to 70 percent of a warm call on a large ledger, though the files rarely change between calls. `akr start` also builds a second resolved model only to read acceptance verdicts. Reuse what is provably unchanged, with output identical to a fresh process.
+        """
+    trace [
+        "acceptance_verdicts reads only the ledger, so the working-tree snapshot reuses the first model's verdicts; only the HEAD fallback computes its own.",
+        "The memo key is path, FileId and full bytes: a same-length edit defeated an mtime-and-length stamp, and the FileId is baked into spans and diagnostics.",
+        "The memo is off by default and only akr-mcp enables it: a one-shot command would pay to fill entries it never reads.",
+        "Canonical texts are no longer kept; get --detail canonical and the review snapshot re-derive them, saving about a ledger-sized copy per server.",
+        "Hashes are precomputed into BuildInputs.content_hashes so resolve and attach_lock read the values the loader produced and never re-format records per call.",
+        "Each load replaces its workspace's entries and at most eight workspaces are kept, so deleted files and temp dirs cannot grow a long-lived server.",
+        "A server holds about 55 MB more on SYS for roughly halved warm reads; an 80-cycle soak plateaued, so it is a fixed cost, not a leak."
+    ]
+    acceptance {
+        check suite {
+            statement """
+                The workspace test suite passes, including memo-warm versus fresh-process equality across edited, added, removed and same-length-edited files.
+                """
+            method command
+            command "cargo test --workspace"
+        }
+    }
+    supported_by [ @akr.observation.remaining-read-cost-scoping-2026-11-30 ]
+    author "dk"
 }
 
 record akr.work.incremental-build-cache/1 : work {

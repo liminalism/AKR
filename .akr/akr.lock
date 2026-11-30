@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.1"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:67b4390251a29966647847c2c2acc5ae6426f4f0bb7ec9d34bc301e97db85dcf"
+    source_graph "sha256:a2614e9ac13319f70e94579a0a6107ccaa51b3587dab6e509a9663ba89d3ef16"
 }
 
 source ".akr/project.akr" {
@@ -34,8 +34,8 @@ source ".akr/records/akr/milestones.akr" {
 }
 
 source ".akr/records/akr/observations.akr" {
-    hash "sha256:b235f5158fe674a86512db2c252c24155b9e4e97baaab4a0af99fa60ba6289a3"
-    records 14
+    hash "sha256:6e3368078a70052d30b57573f392ac44f2ef0b06e2a59863a0f06052ddbcb8a3"
+    records 16
 }
 
 source ".akr/records/akr/papercuts.akr" {
@@ -49,8 +49,8 @@ source ".akr/records/akr/requirements.akr" {
 }
 
 source ".akr/records/akr/work.akr" {
-    hash "sha256:7bd9bef29e2131e8e01fddef34aecf5997656bb576c25279e1a4de78d0d2a343"
-    records 88
+    hash "sha256:06679a7bec490db60d4ffa362e88291a9c9b16a8c036627dcd1c6881d5c85c24"
+    records 90
 }
 
 resolution @akr.assessment.papercut-reconciliation-2026-08-27/1 {
@@ -219,6 +219,18 @@ resolution @akr.work.git-commit-takes-trailers/1 {
     slot implements
     to @akr.decision.change-transaction-not-commit-kind/3
     hash "sha256:90173e16902d08905e8b504eef0f25fe1f968b6b60457f3f496e76ffd5992175"
+}
+
+resolution @akr.work.git-side-read-cost/1 {
+    slot supported_by
+    to @akr.observation.remaining-read-cost-scoping-2026-11-30/2
+    hash "sha256:6e8063e1c2cf121c1a0e8bae590f14da9609734103072b7a94abe2249f311bac"
+}
+
+resolution @akr.work.in-process-read-cost/1 {
+    slot supported_by
+    to @akr.observation.remaining-read-cost-scoping-2026-11-30/2
+    hash "sha256:6e8063e1c2cf121c1a0e8bae590f14da9609734103072b7a94abe2249f311bac"
 }
 
 resolution @akr.work.incremental-build-cache/1 {
@@ -1335,6 +1347,16 @@ seal @akr.observation.post-write-search-ancestry-spawns/1 {
 seal @akr.observation.post-write-search-ancestry-spawns/2 {
     state verified
     hash "sha256:aa1cc5edfa1555bcbcbafff1531d927a757c07c8734d28c4c7c56b707286fa0c"
+}
+
+seal @akr.observation.remaining-read-cost-scoping-2026-11-30/1 {
+    state superseded
+    hash "sha256:c34d7a109def380796c41b63b8d3be553dd879ec82abe58ede1ca78cb9412936"
+}
+
+seal @akr.observation.remaining-read-cost-scoping-2026-11-30/2 {
+    state verified
+    hash "sha256:6e8063e1c2cf121c1a0e8bae590f14da9609734103072b7a94abe2249f311bac"
 }
 
 seal @akr.observation.sys-build-cost-breakdown/1 {

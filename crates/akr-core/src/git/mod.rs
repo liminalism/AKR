@@ -551,6 +551,16 @@ impl Repository {
             facts: None,
         };
         drop(registry);
+        // Whether merge diffs may be persisted depends on replace refs, which move without
+        // touching `HEAD` or the working tree, so the shared key cannot see them — and the
+        // loaded entry belongs to one root's cache, while a memo may be seeded from another
+        // root at the same `HEAD`. Neither is carried from one handle to the next: each
+        // handle asks git once and reads its own cache. Kept across handles, a diff
+        // computed under a replace ref was written to the cache and outlived the ref.
+        repository.memo(|memo| {
+            memo.merge_diffs_persistable = None;
+            memo.merge_diff_facts = None;
+        });
         // The fingerprint was read from the very status this memo describes, so seeding it
         // is not a guess: it is the answer, already paid for.
         if let Some(text) = status {
@@ -1098,8 +1108,17 @@ impl Repository {
         }
         // Added to the entry as the memo holds it now, not as it was read above, so a
         // diff another thread recorded meanwhile is kept.
+        // Asked of git again before anything is written: a long-lived handle may have
+        // decided before a replace ref appeared, and a diff computed under one must never
+        // reach the cache, where it would outlive the ref.
+        let still_persistable = persisted.is_some() && self.merge_diffs_persistable_now();
         let body = self.memo(|memo| {
             memo.merge_parent_diffs.insert(key.clone(), paths.clone());
+            if !still_persistable {
+                memo.merge_diffs_persistable = Some(false);
+                memo.merge_diff_facts = None;
+                return None;
+            }
             let diffs = memo.merge_diff_facts.as_mut()?;
             diffs.insert(key, paths.clone());
             Some(render_merge_diffs(diffs))
@@ -1136,21 +1155,27 @@ impl Repository {
     /// of it counts too. Not in a shallow repository either, where a diff answered from
     /// the cache could outlive the objects it was computed from. [`Self::open`] already
     /// refuses a shallow clone; asking again costs nothing, because both questions go to
-    /// the same `rev-parse`. Asked once per handle; any doubt, a failure included, is a no.
+    /// the same `rev-parse`. Asked once per handle, and again before each write; any doubt, a
+    /// failure included, is a no.
     fn merge_diffs_persistable(&self) -> bool {
         if let Some(known) = self.memo(|memo| memo.merge_diffs_persistable) {
             return known;
         }
-        let verdict = std::env::var_os("GIT_REPLACE_REF_BASE").is_none()
+        let verdict = self.merge_diffs_persistable_now();
+        self.memo(|memo| memo.merge_diffs_persistable = Some(verdict));
+        verdict
+    }
+
+    /// [`Self::merge_diffs_persistable`], asked of git now rather than of the memo.
+    fn merge_diffs_persistable_now(&self) -> bool {
+        std::env::var_os("GIT_REPLACE_REF_BASE").is_none()
             && self
                 .run(&[
                     "rev-parse",
                     "--is-shallow-repository",
                     "--glob=refs/replace/*",
                 ])
-                .is_ok_and(|text| text.trim() == "false");
-        self.memo(|memo| memo.merge_diffs_persistable = Some(verdict));
-        verdict
+                .is_ok_and(|text| text.trim() == "false")
     }
 
     /// Reads the parent graph of `(from, to]` in one `rev-list`, so that every ancestry

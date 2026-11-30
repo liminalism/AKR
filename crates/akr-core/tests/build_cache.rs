@@ -712,6 +712,46 @@ fn merge_diffs_are_not_cached_under_replace_refs() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A handle that decided before a replace ref appeared must not write under it.
+///
+/// A long-lived server keeps its handle's memo across calls, and `git replace` moves
+/// neither `HEAD` nor the working tree. A review showed a diff computed under a replace
+/// ref being written to the entry and served after the ref was deleted.
+#[test]
+fn a_replace_ref_added_under_a_live_handle_stops_the_entry_being_written() {
+    let mut repo = TempRepo::new("build-cache-merge-replace-live");
+    let merges = merge_history(&mut repo);
+    assert!(merges.len() >= 2, "needs two merges");
+    let dir = cache_dir("merge-replace-live");
+    let entry = dir.join("cache").join("facts").join("merge-diffs");
+    let git = Repository::open(repo.root())
+        .expect("opens")
+        .with_fact_cache(FactCache::new(&dir));
+    let parent_of = |merge: &akr_core::model::Commit| {
+        let line = repo.git_output(&["rev-list", "--parents", "-1", merge.as_str()]);
+        let hash = line.split_whitespace().nth(1).expect("a parent").to_owned();
+        akr_core::model::Commit::new(&hash).expect("hash")
+    };
+
+    // The first merge is diffed and persisted while no replace ref exists.
+    git.merge_changed_since(&merges[0], &parent_of(&merges[0]), "src/a.rs")
+        .expect("answers");
+    let before = std::fs::read_to_string(&entry).expect("entry written");
+
+    // A replace ref appears; the same handle then diffs a merge it has not seen.
+    let blob = repo.git_output(&["rev-parse", "HEAD:notes.txt"]);
+    let other = repo.git_output(&["rev-parse", "HEAD~1:notes.txt"]);
+    repo.git_output(&["replace", blob.trim(), other.trim()]);
+    git.merge_changed_since(&merges[1], &parent_of(&merges[1]), "src/a.rs")
+        .expect("answers");
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("entry"),
+        before,
+        "a diff computed under a replace ref reached the cache"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A cold cache asks git about every commit of a long history at once, split across
 /// several `log --no-walk` processes. The touches equal the range walk's, over the whole
 /// history and partial ranges, and the entry is the bytes the same commits produce when
