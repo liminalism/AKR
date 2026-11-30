@@ -286,6 +286,12 @@ struct Memo {
     commit_parents: BTreeMap<String, Vec<Commit>>,
     /// (merge_commit, parent_commit) -> paths where merge differs from that parent.
     merge_parent_diffs: BTreeMap<(String, String), BTreeSet<String>>,
+    /// The fact cache's `merge-diffs` entry, once read. See
+    /// [`Repository::persisted_merge_diffs`].
+    merge_diff_facts: Option<MergeDiffs>,
+    /// Whether merge diffs may be persisted here. See
+    /// [`Repository::merge_diffs_persistable`].
+    merge_diffs_persistable: Option<bool>,
     /// (commit, path) -> the file's content there, or `None` when it did not exist.
     blobs: BTreeMap<(String, String), Option<String>>,
     /// (from, to) -> the paths every commit in that range touched.
@@ -1032,44 +1038,119 @@ impl Repository {
                 continue;
             }
             let canonical_parent = self.canonical_commit(parent);
-            let key = (
-                canonical_commit.as_str().to_owned(),
-                canonical_parent.as_str().to_owned(),
-            );
-            let changed_paths =
-                if let Some(known) = self.memo(|memo| memo.merge_parent_diffs.get(&key).cloned()) {
-                    known
-                } else {
-                    let text = self.run(&[
-                        "diff-tree",
-                        "--no-commit-id",
-                        "--name-status",
-                        "-r",
-                        "-M",
-                        canonical_parent.as_str(),
-                        canonical_commit.as_str(),
-                    ])?;
-                    let mut paths = BTreeSet::new();
-                    for line in text.lines() {
-                        let mut fields = line.split('\t');
-                        let Some(status) = fields.next() else {
-                            continue;
-                        };
-                        if status.trim().is_empty() {
-                            continue;
-                        }
-                        for p in fields.filter(|p| !p.trim().is_empty()) {
-                            paths.insert(p.trim().to_owned());
-                        }
-                    }
-                    self.memo(|memo| memo.merge_parent_diffs.insert(key, paths.clone()));
-                    paths
-                };
+            let changed_paths = self.merge_parent_diff(&canonical_commit, &canonical_parent)?;
             if !changed_paths.contains(path) {
                 return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// The paths where `merge` differs from its parent `parent`, both canonical: what
+    /// `diff-tree -M <parent> <merge>` names, renames contributing both paths.
+    ///
+    /// Memoised on the handle, and persisted in the fact cache's `merge-diffs` entry:
+    /// the answer is a function of two immutable commit ids, so on SYS it was three
+    /// `diff-tree` processes (a quarter second) of every warm `review-queue` asked again
+    /// for nothing. The persisted memo's key is `(merge oid, parent oid)`; it misses when
+    /// the pair has not been diffed in this workspace, or the entry is absent or from
+    /// another format. It is neither read nor written in a repository where the same ids
+    /// can diff differently — one with replace refs or a shallow history (see
+    /// [`Self::merge_diffs_persistable`]) — so there every answer comes from git.
+    fn merge_parent_diff(
+        &self,
+        merge: &Commit,
+        parent: &Commit,
+    ) -> Result<BTreeSet<String>, GitError> {
+        let key = (merge.as_str().to_owned(), parent.as_str().to_owned());
+        if let Some(known) = self.memo(|memo| memo.merge_parent_diffs.get(&key).cloned()) {
+            return Ok(known);
+        }
+        let persisted = self.persisted_merge_diffs();
+        if let Some(known) = persisted
+            .as_ref()
+            .and_then(|diffs| diffs.get(&key).cloned())
+        {
+            self.memo(|memo| memo.merge_parent_diffs.insert(key, known.clone()));
+            return Ok(known);
+        }
+        let text = self.run(&[
+            "diff-tree",
+            "--no-commit-id",
+            "--name-status",
+            "-r",
+            "-M",
+            parent.as_str(),
+            merge.as_str(),
+        ])?;
+        let mut paths = BTreeSet::new();
+        for line in text.lines() {
+            let mut fields = line.split('\t');
+            let Some(status) = fields.next() else {
+                continue;
+            };
+            if status.trim().is_empty() {
+                continue;
+            }
+            for p in fields.filter(|p| !p.trim().is_empty()) {
+                paths.insert(p.trim().to_owned());
+            }
+        }
+        // Added to the entry as the memo holds it now, not as it was read above, so a
+        // diff another thread recorded meanwhile is kept.
+        let body = self.memo(|memo| {
+            memo.merge_parent_diffs.insert(key.clone(), paths.clone());
+            let diffs = memo.merge_diff_facts.as_mut()?;
+            diffs.insert(key, paths.clone());
+            Some(render_merge_diffs(diffs))
+        });
+        if let (Some(body), Some(cache)) = (body, &self.facts) {
+            cache.write(MERGE_DIFFS_ENTRY, &body);
+        }
+        Ok(paths)
+    }
+
+    /// The fact cache's merge diffs, read once per handle; `None` when this handle has no
+    /// cache or the repository is one whose diffs must not be persisted.
+    fn persisted_merge_diffs(&self) -> Option<MergeDiffs> {
+        let cache = self.facts.as_ref()?;
+        if let Some(known) = self.memo(|memo| memo.merge_diff_facts.clone()) {
+            return Some(known);
+        }
+        if !self.merge_diffs_persistable() {
+            return None;
+        }
+        let diffs = cache
+            .read(MERGE_DIFFS_ENTRY)
+            .map(|body| parse_merge_diffs(&body))
+            .unwrap_or_default();
+        self.memo(|memo| memo.merge_diff_facts = Some(diffs.clone()));
+        Some(diffs)
+    }
+
+    /// Whether `diff-tree` between two commit ids is a pure function of those ids here.
+    ///
+    /// Not when a replace ref exists: `git replace` substitutes another object for an id,
+    /// trees and blobs included, so the same pair can diff differently once one is added
+    /// or removed — and `GIT_REPLACE_REF_BASE` moves where those refs live, so any value
+    /// of it counts too. Not in a shallow repository either, where a diff answered from
+    /// the cache could outlive the objects it was computed from. [`Self::open`] already
+    /// refuses a shallow clone; asking again costs nothing, because both questions go to
+    /// the same `rev-parse`. Asked once per handle; any doubt, a failure included, is a no.
+    fn merge_diffs_persistable(&self) -> bool {
+        if let Some(known) = self.memo(|memo| memo.merge_diffs_persistable) {
+            return known;
+        }
+        let verdict = std::env::var_os("GIT_REPLACE_REF_BASE").is_none()
+            && self
+                .run(&[
+                    "rev-parse",
+                    "--is-shallow-repository",
+                    "--glob=refs/replace/*",
+                ])
+                .is_ok_and(|text| text.trim() == "false");
+        self.memo(|memo| memo.merge_diffs_persistable = Some(verdict));
+        verdict
     }
 
     /// Reads the parent graph of `(from, to]` in one `rev-list`, so that every ancestry
@@ -2933,6 +3014,61 @@ impl ParentGraph {
         }
         seen
     }
+}
+
+/// `(merge, parent)` -> the paths `diff-tree` says differ between them.
+type MergeDiffs = BTreeMap<(String, String), BTreeSet<String>>;
+
+/// The fact-cache entry holding [`MergeDiffs`].
+const MERGE_DIFFS_ENTRY: &str = "merge-diffs";
+
+/// The `merge-diffs` entry's body: `merge <merge> <parent>`, then one tab-led line per
+/// path, and `end` last. A path is stored exactly as the `diff-tree` parse produced it:
+/// git quotes any path holding a tab or a newline, so neither occurs in one.
+fn render_merge_diffs(diffs: &MergeDiffs) -> String {
+    let mut out = String::new();
+    for ((merge, parent), paths) in diffs {
+        out.push_str(&format!("merge {merge} {parent}\n"));
+        for path in paths {
+            out.push('\t');
+            out.push_str(path);
+            out.push('\n');
+        }
+    }
+    out.push_str("end\n");
+    out
+}
+
+/// Reads [`render_merge_diffs`] back. A body without its `end` line was cut short, and
+/// its last path list may be incomplete, so it reads as empty. Anything malformed ends
+/// the parse with the complete pairs before it. Damage is only ever a miss.
+fn parse_merge_diffs(body: &str) -> MergeDiffs {
+    let mut out = MergeDiffs::new();
+    let Some(body) = body.strip_suffix("end\n") else {
+        return out;
+    };
+    let mut current: Option<((String, String), BTreeSet<String>)> = None;
+    for line in body.lines() {
+        if let Some(path) = line.strip_prefix('\t') {
+            let Some((_, paths)) = &mut current else {
+                return out;
+            };
+            paths.insert(path.to_owned());
+            continue;
+        }
+        let mut fields = line.strip_prefix("merge ").unwrap_or_default().split(' ');
+        let (Some(merge), Some(parent), None) = (fields.next(), fields.next(), fields.next())
+        else {
+            return out;
+        };
+        if Commit::new(merge).is_err() || Commit::new(parent).is_err() {
+            return out;
+        }
+        out.extend(current.take());
+        current = Some(((merge.to_owned(), parent.to_owned()), BTreeSet::new()));
+    }
+    out.extend(current);
+    out
 }
 
 /// The answers of a `cat-file --batch` run over `count` requests, in request order.

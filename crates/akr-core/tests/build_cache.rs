@@ -515,3 +515,170 @@ fn source_hits_are_cached_across_ledger_commits_and_refreshed_by_source_commits(
     assert!(after.contains("gamma_test") && !after.contains("alpha_test"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A history whose merges cover what `diff-tree` between a merge and a parent reports:
+/// a clean two-parent merge, one that renames a file, one whose result differs from both
+/// sides, and an octopus. Returns the merges, newest last.
+fn merge_history(repo: &mut TempRepo) -> Vec<akr_core::model::Commit> {
+    let commit = |hash: String| akr_core::model::Commit::new(&hash).expect("hash");
+    repo.write("src/a.rs", "a0\n");
+    repo.write("src/b.rs", "b0\n");
+    repo.write("notes.txt", "n0\n");
+    repo.commit("root");
+    let mut merges = Vec::new();
+
+    repo.branch("one");
+    repo.commit_file("src/a.rs", "a1\n", "one");
+    repo.checkout("main");
+    repo.commit_file("notes.txt", "n1\n", "main 1");
+    merges.push(commit(repo.merge("one")));
+
+    repo.branch("two");
+    repo.rename("src/b.rs", "src/moved.rs");
+    repo.commit("rename on two");
+    repo.checkout("main");
+    repo.commit_file("src/a.rs", "a2\n", "main 2");
+    merges.push(commit(repo.merge("two")));
+
+    // A merge whose own tree is neither side's: an evil merge, amended in place.
+    repo.branch("three");
+    repo.commit_file("src/a.rs", "a3\n", "three");
+    repo.checkout("main");
+    repo.commit_file("notes.txt", "n3\n", "main 3");
+    repo.merge("three");
+    repo.write("src/evil.rs", "only in the merge\n");
+    repo.git_output(&["add", "-A"]);
+    repo.git_output(&["commit", "--quiet", "--amend", "--no-edit"]);
+    merges.push(commit(repo.rev_parse("HEAD")));
+
+    for (branch, path) in [("x", "x.txt"), ("y", "y.txt")] {
+        repo.branch(branch);
+        repo.commit_file(path, "1\n", branch);
+        repo.checkout("main");
+    }
+    repo.git_output(&["merge", "--quiet", "--no-ff", "-m", "octopus", "x", "y"]);
+    merges.push(commit(repo.rev_parse("HEAD")));
+    repo.commit_file("notes.txt", "n4\n", "after");
+    merges
+}
+
+/// Every `merge_changed_since` answer over every merge, every parent as the observation,
+/// and every path either side ever held, from one repository handle.
+fn merge_answers(
+    repo: &TempRepo,
+    merges: &[akr_core::model::Commit],
+    cache: Option<&Path>,
+) -> Vec<bool> {
+    let mut git = Repository::open(repo.root()).expect("opens");
+    if let Some(dir) = cache {
+        git = git.with_fact_cache(FactCache::new(dir));
+    }
+    let paths: Vec<String> = repo
+        .git_output(&["log", "--all", "--format=", "--name-only"])
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut out = Vec::new();
+    for merge in merges {
+        let parents: Vec<akr_core::model::Commit> = repo
+            .git_output(&["rev-list", "--parents", "-1", merge.as_str()])
+            .split_whitespace()
+            .skip(1)
+            .map(|hash| akr_core::model::Commit::new(hash).expect("hash"))
+            .collect();
+        for observed in &parents {
+            for path in &paths {
+                out.push(
+                    git.merge_changed_since(merge, observed, path)
+                        .expect("answers"),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// Merge-parent diffs kept in the fact cache answer exactly as `diff-tree` does, cold and
+/// warm, and a warm read leaves the entry byte for byte as the cold run wrote it.
+#[test]
+fn cached_merge_diffs_answer_as_diff_tree_does() {
+    let mut repo = TempRepo::new("build-cache-merge-diffs");
+    let merges = merge_history(&mut repo);
+    let dir = cache_dir("merge-diffs");
+    let entry = dir.join("cache").join("facts").join("merge-diffs");
+
+    let reference = merge_answers(&repo, &merges, None);
+    assert!(reference.contains(&true) && reference.contains(&false));
+    assert!(!entry.exists(), "no cache, no entry");
+    let cold = merge_answers(&repo, &merges, Some(&dir));
+    assert_eq!(cold, reference, "cold cache");
+    let written = std::fs::read(&entry).expect("cold run writes the entry");
+    let warm = merge_answers(&repo, &merges, Some(&dir));
+    assert_eq!(warm, reference, "warm cache");
+    assert_eq!(
+        std::fs::read(&entry).expect("entry"),
+        written,
+        "warm rewrote it"
+    );
+
+    // Each merge and parent pair the answers needed is in the entry, octopus included.
+    let text = String::from_utf8(written).expect("utf-8");
+    for merge in &merges {
+        assert!(
+            text.contains(&format!("merge {} ", merge.as_str())),
+            "{merge}"
+        );
+    }
+
+    // A damaged entry is a miss, and is rebuilt to the same bytes.
+    std::fs::write(&entry, &text[..text.len() / 2]).expect("truncate");
+    assert_eq!(merge_answers(&repo, &merges, Some(&dir)), reference);
+    assert_eq!(std::fs::read_to_string(&entry).expect("entry"), text);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Where a replace ref exists the same ids can diff differently, so the entry is neither
+/// read nor written: a planted wrong answer is ignored and left alone.
+#[test]
+fn merge_diffs_are_not_cached_under_replace_refs() {
+    let mut repo = TempRepo::new("build-cache-merge-replace");
+    let merges = merge_history(&mut repo);
+    let dir = cache_dir("merge-replace");
+    let entry = dir.join("cache").join("facts").join("merge-diffs");
+    merge_answers(&repo, &merges, Some(&dir));
+    let honest = std::fs::read_to_string(&entry).expect("entry");
+
+    // Claim that every merge changed nothing relative to any parent.
+    let planted: String = honest
+        .lines()
+        .filter(|line| !line.starts_with('\t'))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&entry, &planted).expect("plant");
+    let lied = merge_answers(&repo, &merges, Some(&dir));
+    assert_ne!(
+        lied,
+        merge_answers(&repo, &merges, None),
+        "the plant is read"
+    );
+
+    // Replace an unrelated blob: the replace ref alone must switch the cache off.
+    let blob = repo.git_output(&["rev-parse", "HEAD:notes.txt"]);
+    let other = repo.git_output(&["rev-parse", "HEAD~1:notes.txt"]);
+    repo.git_output(&["replace", blob.trim(), other.trim()]);
+    std::fs::write(&entry, &planted).expect("plant again");
+    assert_eq!(
+        merge_answers(&repo, &merges, Some(&dir)),
+        merge_answers(&repo, &merges, None),
+        "under a replace ref every answer comes from git"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&entry).expect("entry"),
+        planted,
+        "and the entry is not written"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
