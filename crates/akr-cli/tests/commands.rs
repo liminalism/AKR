@@ -876,3 +876,72 @@ fn recorded_gate_commands_check_for_phantom_filters_and_pipes() {
         );
     }
 }
+
+/// The session head's snapshot origin and `attention` list, from `akr start --format json`.
+fn start_attention(example: &Example) -> (String, Vec<String>) {
+    let run = example.run(&["start", "ship the playable day", "--format", "json"]);
+    let document = akr_core::json::parse(&run.stdout)
+        .unwrap_or_else(|error| panic!("start produced no JSON: {error}\n{}", run.output()));
+    let handoff = document
+        .get("result")
+        .and_then(|result| result.get("handoff"))
+        .unwrap_or_else(|| panic!("start has no handoff\n{}", run.stdout));
+    let origin = handoff
+        .get("snapshot")
+        .and_then(|snapshot| snapshot.get("origin"))
+        .and_then(akr_core::json::Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let attention = handoff
+        .get("attention")
+        .and_then(akr_core::json::Value::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(akr_core::json::Value::as_str)
+        .map(ToOwned::to_owned)
+        .collect();
+    (origin, attention)
+}
+
+/// What `akr start` listed under `attention` for the worked example before it stopped
+/// building a second resolved model, captured from that build for both snapshot origins.
+const START_ATTENTION: &[&str] = &[
+    "at-risk @sim.work.rewrite-projection/1 depth 1",
+    "at-risk @sys.assessment.m3-readiness/1 depth 1",
+    "at-risk @sys.assessment.projection-gaps/1 depth 1",
+    "at-risk @sys.policy.tandem-work/1 depth 2",
+    "blocked @sim.work.rewrite-projection/1 — Rewrite the projection pass",
+    "deferred @sys.question.archive-legacy-docs/1 — When do we archive the legacy roadmap?",
+    "open @sim.question.timestep-vs-budget/1 — Does a 4 ms timestep fit the frame budget?",
+    "stale @sim.obs.projection-gaps/1",
+    "stale @sim.obs.timestep-drift/1",
+    "unsatisfied @sys.milestone.m3-playable-day/1#no-placeholder-assets — no evidence",
+    "unsatisfied @sys.milestone.m4-content-tools/1#content-day-without-engineer — no evidence",
+    "unsatisfied @sys.milestone.m5-ship-demo/1#stranger-can-play — no evidence",
+    "unsatisfied @sys.work.legacy-roadmap-import/1#lighting-standing-claim — no evidence",
+    "unsatisfied @sys.work.legacy-roadmap-import/1#m3-scope-claim — no evidence",
+    "unsatisfied @sys.work.legacy-roadmap-import/1#weekly-demo-claim — no evidence",
+];
+
+/// `akr start` reads acceptance verdicts from the model it already resolved for the working
+/// tree, and computes them from the committed ledger only when it falls back to `HEAD`.
+/// Both origins must list what the two-model build listed.
+#[test]
+fn start_attention_is_unchanged_in_both_snapshot_origins() {
+    let example = Example::materialise("start-attention-origins");
+    // HEAD holds exactly the working ledger, so the fallback has the same records to judge.
+    example.git(&["add", "-A"]);
+    example.git(&["commit", "-q", "-m", "ledger at HEAD"]);
+
+    let (origin, working) = start_attention(&example);
+    assert_eq!(origin, "working_tree");
+    assert_eq!(working, START_ATTENTION);
+
+    // An unparseable working ledger: start falls back to HEAD and must still judge checks.
+    let path = ".akr/records/sys/work.akr";
+    let text = example.read_file(path);
+    example.write_file(path, &format!("{text}\nrecord sys.work.broken/1 work {{\n"));
+    let (origin, fallback) = start_attention(&example);
+    assert_eq!(origin, "head_fallback");
+    assert_eq!(fallback, START_ATTENTION);
+}

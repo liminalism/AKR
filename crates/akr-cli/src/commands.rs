@@ -1987,6 +1987,10 @@ fn get(
 
     let queue = session.review_queue();
     let freshness = session.freshness(&queue);
+    // Re-derived from the record's source file, and only when asked for.
+    let canonical = (detail == Detail::Canonical)
+        .then(|| session.canonical_text(&record.id))
+        .flatten();
     let mut text = format!(
         "{} : {}    state {}    {}\n",
         record.id,
@@ -2181,9 +2185,7 @@ fn get(
     // `--detail canonical` used to add the source text to the JSON result and nothing
     // else, so asking for it at a terminal printed exactly what the default already did.
     // A flag named for a thing has to show that thing in the form it was asked in.
-    if detail == Detail::Canonical
-        && let Some(source) = session.inputs.canonical_text.get(&record.id)
-    {
+    if let Some(source) = &canonical {
         text.push_str("\n  canonical source\n");
         for line in source.lines() {
             text.push_str(&format!("    {line}\n"));
@@ -2338,10 +2340,8 @@ fn get(
     fields.push(("sources", sources_json(record)));
     // Canonical syntax is the biggest thing in the payload and the least often wanted, so
     // it is an explicit request rather than the default (`sources/context-reduction.md`).
-    if detail == Detail::Canonical
-        && let Some(source) = session.inputs.canonical_text.get(&record.id)
-    {
-        fields.push(("source_text", Value::string(source.clone())));
+    if let Some(source) = canonical {
+        fields.push(("source_text", Value::string(source)));
     }
     Ok(Output::text(text).with_result(Value::object(fields)))
 }

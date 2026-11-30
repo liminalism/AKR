@@ -39,6 +39,8 @@ mod resolved_model;
 mod round_trip;
 #[path = "scope_properties.rs"]
 mod scope_properties;
+#[path = "source_memo.rs"]
+mod source_memo;
 #[path = "vocabulary.rs"]
 mod vocabulary;
 #[path = "worked_example.rs"]

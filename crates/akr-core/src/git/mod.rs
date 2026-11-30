@@ -4180,15 +4180,22 @@ fn keys_by_file(
 }
 
 /// The working tree's revision -> definitional-hash map for each wanted key.
+///
+/// The maps are a pure function of `text`, so they are kept with the file the workspace
+/// load memoised for exactly these bytes (`resolve::memo`): a long-lived host re-parses
+/// and re-formats only the files that changed. Without such an entry they are computed
+/// here, as before.
 fn working_maps(
     text: &str,
     keys: &BTreeSet<&crate::model::LogicalKey>,
 ) -> BTreeMap<crate::model::LogicalKey, KeyMap> {
-    version_maps(Some(&Some(text.to_owned())))
-        .into_iter()
+    let maps = crate::resolve::memo::definitional_maps(text, || {
+        version_maps(Some(&Some(text.to_owned())))
+    });
+    maps.iter()
         .filter_map(|(key, map)| {
-            let key = crate::model::LogicalKey::parse(&key).ok()?;
-            keys.contains(&key).then_some((key, map))
+            let key = crate::model::LogicalKey::parse(key).ok()?;
+            keys.contains(&key).then(|| (key, map.clone()))
         })
         .collect()
 }

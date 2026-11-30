@@ -345,6 +345,8 @@ impl ReviewSnapshot {
             }
         }
 
+        // Every head's body, parsing each source file once rather than once per record.
+        let mut bodies = session.canonical_texts(|id| model.is_head(id));
         let mut records = Vec::new();
         for record in session.ledger.records() {
             if !model.is_head(&record.id) {
@@ -352,6 +354,7 @@ impl ReviewSnapshot {
             }
             records.push(project_record(
                 record,
+                bodies.remove(&record.id).unwrap_or_default(),
                 &session,
                 &model,
                 stale.get(&record.id).copied(),
@@ -424,6 +427,7 @@ impl ReviewSnapshot {
 
 fn project_record(
     record: &Record,
+    body: String,
     session: &Session,
     model: &akr_core::resolve::ResolvedModel<'_>,
     stale: Option<&akr_core::freshness::Stale>,
@@ -555,12 +559,7 @@ fn project_record(
         kind: record.kind.name().to_owned(),
         class: record.kind.class().name().to_owned(),
         state: record.state.name().to_owned(),
-        body: session
-            .inputs
-            .canonical_text
-            .get(&record.id)
-            .cloned()
-            .unwrap_or_default(),
+        body,
         slots: record
             .content
             .iter()

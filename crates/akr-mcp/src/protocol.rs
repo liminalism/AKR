@@ -126,6 +126,9 @@ impl Server {
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
         let root = root.into();
+        // A server loads the same workspace on every call: keep each file's parse while
+        // its bytes are unchanged. Only cost changes; `resolve::memo` names the key.
+        akr_core::resolve::enable_process_memo();
         let rootless = matches!(
             akr_cli::session::locate(&root),
             Err(error) if error.code == "AKR-C011"
