@@ -1121,7 +1121,7 @@ record akr.work.git-commit-takes-trailers/1 : work {
 
 record akr.work.git-side-read-cost/1 : work {
     title "Cut the git-side cost of reads: stdin tip lists, off-range ancestry, merge diffs, trace dating, and the cold fact-cache build"
-    state proposed
+    state completed
     scope [
         path "crates/akr-core/src/cache.rs",
         path "crates/akr-core/src/freshness/**",
@@ -1149,6 +1149,7 @@ record akr.work.git-side-read-cost/1 : work {
                 """
             method command
             command "cargo test --workspace"
+            passed_at git:b2cf1e43c43c79bf1dc514a59b08b1643436fb2d
         }
     }
     supported_by [ @akr.observation.remaining-read-cost-scoping-2026-11-30 ]
@@ -1384,7 +1385,7 @@ record akr.work.import-drafts-land-as-live-work/1 : work {
 
 record akr.work.in-process-read-cost/1 : work {
     title "Stop re-parsing unchanged ledger files on every MCP call, and resolve once in akr start"
-    state proposed
+    state completed
     scope [
         path "crates/akr-cli/src/handoff/**",
         path "crates/akr-cli/src/session.rs",
@@ -1410,6 +1411,7 @@ record akr.work.in-process-read-cost/1 : work {
                 """
             method command
             command "cargo test --workspace"
+            passed_at git:b2cf1e43c43c79bf1dc514a59b08b1643436fb2d
         }
     }
     supported_by [ @akr.observation.remaining-read-cost-scoping-2026-11-30 ]

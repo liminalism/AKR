@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.1"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:a2614e9ac13319f70e94579a0a6107ccaa51b3587dab6e509a9663ba89d3ef16"
+    source_graph "sha256:b0c5b993255e3626e2c33f880e39af799068e2271c53458fbcf6d53d01582d35"
 }
 
 source ".akr/project.akr" {
@@ -49,7 +49,7 @@ source ".akr/records/akr/requirements.akr" {
 }
 
 source ".akr/records/akr/work.akr" {
-    hash "sha256:06679a7bec490db60d4ffa362e88291a9c9b16a8c036627dcd1c6881d5c85c24"
+    hash "sha256:0a2ad7da163774c93e858b74dbf99e04a86df8fccacd00f2762e7d1b2fc7fcd8"
     records 90
 }
 
@@ -2184,6 +2184,11 @@ seal @akr.work.git-commit-takes-trailers/1 {
     hash "sha256:4367e917bd9ea60537bb43cf89c36a1d8a25909b1f76b1a44c3a18ebfe9953bb"
 }
 
+seal @akr.work.git-side-read-cost/1 {
+    state completed
+    hash "sha256:2b651d290e589de43387648399dd63bacd338f0e8605340ae2c7ee38d1630eae"
+}
+
 seal @akr.work.handoff-context-transport/1 {
     state completed
     hash "sha256:5f3f4ff04b5671a94da71b68d983299091fd9fbfcc90eaf09ac96760ba913552"
@@ -2192,6 +2197,11 @@ seal @akr.work.handoff-context-transport/1 {
 seal @akr.work.handoff-packet-fingerprint-and-result-inheritance/1 {
     state completed
     hash "sha256:5d5572037fc18119fddf5bdb4d70a32c552a6efb540f0d1125d8cd47f63d49d7"
+}
+
+seal @akr.work.in-process-read-cost/1 {
+    state completed
+    hash "sha256:3854aa3f0b994050dc8a40fd8c56be1e2a6b1494c6657758e4a23c1fe088f554"
 }
 
 seal @akr.work.incremental-build-cache/1 {
