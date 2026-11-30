@@ -27,11 +27,13 @@
 //! records in [`RevisionId`] order. Nothing depends on insertion order, hash iteration, or
 //! filesystem order (`docs/06-compiler-pipeline.md` §11).
 
+pub(crate) mod memo;
 mod source;
 
+pub use memo::{MAX_WORKSPACES, SourceMemo, enable_process_memo};
 pub use source::{
-    SpanIndex, Workspace, canonical_record_text, definitional_record_text, load_workspace,
-    revision_independent_definitional_text,
+    CanonicalIndex, SpanIndex, Workspace, canonical_record_text, definitional_record_text,
+    load_workspace, load_workspace_with, revision_independent_definitional_text,
 };
 
 use crate::diagnostics::Diagnostic;
@@ -97,6 +99,39 @@ pub struct BuildInputs {
     /// nothing rather than accusing anyone of editing a sealed record, because
     /// [`crate::lock::Lock::apply_facts`] leaves `computed` unset for those revisions.
     pub canonical_text: BTreeMap<RevisionId, String>,
+    /// Content hash per revision, already computed from its canonical text.
+    ///
+    /// What [`load_workspace`] supplies instead of `canonical_text`: it hashes each record
+    /// as it loads it, and the hash is all the resolver and the lock need. Where both
+    /// name a revision, this wins.
+    pub content_hashes: BTreeMap<RevisionId, ContentHash>,
+}
+
+impl BuildInputs {
+    /// The content hash of one revision: supplied, or computed from supplied text.
+    #[must_use]
+    pub fn hash_of(&self, id: &RevisionId) -> Option<ContentHash> {
+        self.content_hashes
+            .get(id)
+            .cloned()
+            .or_else(|| self.canonical_text.get(id).map(|text| content_hash(text)))
+    }
+
+    /// Every revision [`Self::hash_of`] answers for, with its hash.
+    #[must_use]
+    pub fn all_hashes(&self) -> BTreeMap<RevisionId, ContentHash> {
+        let mut out: BTreeMap<RevisionId, ContentHash> = self
+            .canonical_text
+            .iter()
+            .map(|(id, text)| (id.clone(), content_hash(text)))
+            .collect();
+        out.extend(
+            self.content_hashes
+                .iter()
+                .map(|(id, hash)| (id.clone(), hash.clone())),
+        );
+        out
+    }
 }
 
 /// Where in a record a reference was written.
@@ -604,9 +639,9 @@ impl<'a> ResolvedModel<'a> {
         let mut content_hashes = BTreeMap::new();
         let mut missing_hashes = BTreeSet::new();
         for record in sorted_records(ledger) {
-            match inputs.canonical_text.get(&record.id) {
-                Some(text) => {
-                    content_hashes.insert(record.id.clone(), content_hash(text));
+            match inputs.hash_of(&record.id) {
+                Some(hash) => {
+                    content_hashes.insert(record.id.clone(), hash);
                 }
                 None => {
                     missing_hashes.insert(record.id.clone());

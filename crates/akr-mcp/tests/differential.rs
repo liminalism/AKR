@@ -1002,3 +1002,168 @@ fn a_handoff_opens_the_same_way_from_either_surface() {
         tool.to_pretty()
     );
 }
+
+// -------------------------------------------------------------------------------------
+// The per-process load memo
+// -------------------------------------------------------------------------------------
+
+/// One `tools/call` answered by a fresh `akr-mcp` process: what an empty memo answers.
+fn fresh_mcp_result(example: &Example, tool: &str, arguments: &str) -> Value {
+    use std::io::Write as _;
+    let request = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\
+         \"params\":{{\"name\":\"{tool}\",\"arguments\":{arguments}}}}}\n"
+    );
+    let mut child = std::process::Command::new(crate::support::mcp_binary())
+        .arg("--dir")
+        .arg(example.root())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("akr-mcp starts");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(request.as_bytes())
+        .expect("request written");
+    let output = child.wait_with_output().expect("akr-mcp exits");
+    let line = String::from_utf8_lossy(&output.stdout);
+    parse(line.trim())
+        .ok()
+        .and_then(|response| response.get("result").cloned())
+        .unwrap_or_else(|| panic!("no result from a fresh akr-mcp for {tool}: {line}"))
+}
+
+/// The same call against the in-process server, whose memo has seen every earlier state.
+fn warm_mcp_result(example: &Example, tool: &str, arguments: &str) -> Value {
+    let request = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\
+         \"params\":{{\"name\":\"{tool}\",\"arguments\":{arguments}}}}}\n"
+    );
+    crate::support::mcp_rpc_at(example.root(), None, &request)
+        .first()
+        .and_then(|response| response.get("result").cloned())
+        .unwrap_or_else(|| panic!("no result from the in-process server for {tool}"))
+}
+
+/// A fresh `akr` process's JSON result: a one-shot command never fills a memo.
+fn fresh_cli_result(example: &Example, args: &[&str]) -> Value {
+    let output = std::process::Command::new(crate::support::akr_binary())
+        .arg("--dir")
+        .arg(example.root())
+        .args(["--format", "json"])
+        .args(args)
+        .output()
+        .expect("akr runs");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse(&stdout)
+        .ok()
+        .and_then(|document| document.get("result").cloned())
+        .unwrap_or_else(|| panic!("akr {} produced no JSON: {stdout}", args.join(" ")))
+}
+
+/// A long-lived server keeps each file's parse while its bytes are unchanged. Through
+/// every kind of change a file can undergo between calls — including a same-length edit
+/// and a file added ahead of the rest, which shifts every later file's id — its answers
+/// must be the ones a fresh process gives, from either surface.
+#[test]
+fn a_memo_warm_server_answers_as_fresh_processes_do_through_ledger_edits() {
+    const GOAL: &str = "sys.milestone.m3-playable-day";
+    const MILESTONES: &str = ".akr/records/sys/milestones.akr";
+    const WORK: &str = ".akr/records/sys/work.akr";
+    const ADDED: &str = ".akr/records/aaa/added.akr";
+    let example = Example::materialise("differential-memo");
+    let milestones = example.read_file(MILESTONES);
+    let work = example.read_file(WORK);
+
+    let tools: [(&str, String, &[&str]); 5] = [
+        (
+            "knowledge.context",
+            format!(r#"{{"goal":"{GOAL}"}}"#),
+            &["context", "--goal", GOAL],
+        ),
+        (
+            "knowledge.start",
+            r#"{"task":"rewrite projection"}"#.to_owned(),
+            &["start", "rewrite projection"],
+        ),
+        (
+            "knowledge.get",
+            r#"{"ref":"@sys.policy.tandem-work"}"#.to_owned(),
+            &["get", "@sys.policy.tandem-work", "--relations"],
+        ),
+        (
+            "knowledge.search",
+            r#"{"query":"projection"}"#.to_owned(),
+            &["search", "projection"],
+        ),
+        ("knowledge.validate", "{}".to_owned(), &[]),
+    ];
+    let check = |state: &str, compare_cli: bool| {
+        for (tool, arguments, cli_args) in &tools {
+            let warm = warm_mcp_result(&example, tool, arguments);
+            let fresh = fresh_mcp_result(&example, tool, arguments);
+            assert_eq!(
+                warm.to_pretty(),
+                fresh.to_pretty(),
+                "{state}: {tool} from a memo-warm server differs from a fresh one"
+            );
+            if !compare_cli || cli_args.is_empty() {
+                continue;
+            }
+            let warm = warm
+                .get("structuredContent")
+                .cloned()
+                .unwrap_or(Value::Null);
+            let warm = if *tool == "knowledge.search" {
+                without_search_overlays(warm)
+            } else {
+                warm
+            };
+            assert_eq!(
+                warm.to_pretty(),
+                fresh_cli_result(&example, cli_args).to_pretty(),
+                "{state}: {tool} from a memo-warm server differs from a fresh akr"
+            );
+        }
+    };
+
+    check("first call", true);
+    let (served, _) = akr_core::resolve::SourceMemo::global().counts();
+    check("unchanged", true);
+    assert!(
+        akr_core::resolve::SourceMemo::global().counts().0 > served,
+        "the in-process server answered unchanged files from its memo"
+    );
+    example.write_file(
+        MILESTONES,
+        &milestones.replacen("title \"", "title \"Edited: ", 1),
+    );
+    check("edited", true);
+    let same_length = work.replacen(" a ", " b ", 1);
+    assert_eq!(same_length.len(), work.len());
+    assert_ne!(same_length, work);
+    example.write_file(WORK, &same_length);
+    check("same-length edit", true);
+    example.write_file(
+        ADDED,
+        "akr 0.1\nproject sys\n\nrecord sys.question.memo-probe/1 : question {\n    \
+         title \"Does the memo probe stay identical?\"\n    state open\n}\n",
+    );
+    check("added file", true);
+    std::fs::remove_file(example.root().join(ADDED)).expect("remove the added file");
+    check("removed file", true);
+    let mut cut = work.len() / 2;
+    while !work.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    example.write_file(WORK, &work[..cut]);
+    // An unparseable ledger: the surfaces report it differently, so only the server is
+    // held to a fresh server here.
+    check("truncated", false);
+    example.write_file(MILESTONES, &milestones);
+    example.write_file(WORK, &work);
+    check("restored", true);
+}

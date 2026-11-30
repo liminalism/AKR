@@ -65,6 +65,7 @@ fn inputs_of(workspace: &Workspace) -> BuildInputs {
         built_at: "2026-08-04T00:00:00Z".to_owned(),
         sources: workspace.inputs.sources.clone(),
         canonical_text: workspace.inputs.canonical_text.clone(),
+        content_hashes: workspace.inputs.content_hashes.clone(),
     }
 }
 

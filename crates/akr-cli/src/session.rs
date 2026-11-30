@@ -10,9 +10,11 @@ use akr_core::diagnostics::{Diagnostic, Severity, SourceMap, render};
 use akr_core::freshness::ReviewQueue;
 use akr_core::git::Repository;
 use akr_core::json::Value;
-use akr_core::model::{Commit, Date, Ledger};
+use akr_core::model::{Commit, Date, Ledger, RevisionId};
 use akr_core::render::Freshness;
-use akr_core::resolve::{BuildInputs, ResolvedModel, SpanIndex, Workspace, load_workspace};
+use akr_core::resolve::{
+    BuildInputs, CanonicalIndex, ResolvedModel, SpanIndex, Workspace, load_workspace,
+};
 use std::path::{Path, PathBuf};
 
 /// The tool version reported everywhere: the banner, the lock, the JSON envelope.
@@ -102,7 +104,7 @@ pub struct Session {
     pub akr_dir: PathBuf,
     /// The ledger, with facts attached.
     pub ledger: Ledger,
-    /// Build inputs, including canonical text per revision.
+    /// Build inputs, including the content hash of every revision.
     pub inputs: BuildInputs,
     /// Diagnostics from stages A and B.
     pub parse_diagnostics: Vec<Diagnostic>,
@@ -112,6 +114,8 @@ pub struct Session {
     pub sources: SourceMap,
     /// Subject-to-span, for attaching locations.
     pub spans: SpanIndex,
+    /// Where each revision's canonical text comes from; see [`Self::canonical_text`].
+    pub canonical: CanonicalIndex,
     /// The repository, when one is available.
     pub repository: Option<Repository>,
     /// Why there is no repository, when the answer was not simply "there is none": git
@@ -263,6 +267,7 @@ impl Session {
             lock_text: workspace.lock_text,
             sources: workspace.sources,
             spans: workspace.spans,
+            canonical: workspace.canonical,
             repository: None,
             git_unavailable: None,
             commit: None,
@@ -398,13 +403,23 @@ impl Session {
         let Ok(lock) = akr_core::lock::Lock::parse(text) else {
             return;
         };
-        let computed: std::collections::BTreeMap<_, _> = self
-            .inputs
-            .canonical_text
-            .iter()
-            .map(|(id, text)| (id.clone(), akr_core::hash::content_hash(text)))
-            .collect();
-        lock.apply_facts(&mut self.ledger, &computed);
+        // The hashes the resolver seals with, computed once while loading.
+        lock.apply_facts(&mut self.ledger, &self.inputs.all_hashes());
+    }
+
+    /// The canonical text of one revision, re-derived from its loaded source file.
+    #[must_use]
+    pub fn canonical_text(&self, id: &RevisionId) -> Option<String> {
+        self.canonical.text(id, &self.sources)
+    }
+
+    /// The canonical text of every revision `wanted` accepts, parsing each file once.
+    #[must_use]
+    pub fn canonical_texts(
+        &self,
+        wanted: impl Fn(&RevisionId) -> bool,
+    ) -> std::collections::BTreeMap<RevisionId, String> {
+        self.canonical.texts(&self.sources, wanted)
     }
 
     /// Runs stages C and D.

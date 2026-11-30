@@ -1921,8 +1921,7 @@ fn write_result(
                 if let Some(record) = written.ledger.get(&change.id) {
                     fields.insert(2, ("state", Value::string(record.state.name())));
                 }
-                if let Some(text) = written.inputs.canonical_text.get(&change.id) {
-                    let hash = akr_core::hash::content_hash(text);
+                if let Some(hash) = written.inputs.hash_of(&change.id) {
                     fields.push(("content_hash", Value::string(hash.to_string())));
                 }
             }
@@ -2025,11 +2024,8 @@ fn write_many_result(
                 if let Some(record) = workspace.ledger.get(&change.id) {
                     fields.push(("state", Value::string(record.state.name())));
                 }
-                if let Some(text) = workspace.inputs.canonical_text.get(&change.id) {
-                    fields.push((
-                        "content_hash",
-                        Value::string(akr_core::hash::content_hash(text).to_string()),
-                    ));
+                if let Some(hash) = workspace.inputs.hash_of(&change.id) {
+                    fields.push(("content_hash", Value::string(hash.to_string())));
                 }
             }
             Value::object(fields)
