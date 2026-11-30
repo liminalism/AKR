@@ -507,6 +507,11 @@ pub fn assemble(
         .collect();
     let plan = plan_of_record(model, &plan_targets);
 
+    // The request's scope and the part_of index, once: steps 3, 5 and 8 test every
+    // candidate against them.
+    let request_scope = request.scope();
+    let parents = ledger.part_of_index();
+
     // -- step 3: work items ------------------------------------------------------------
     let mut work: Vec<&Record> = Vec::new();
     for record in live_work(ledger) {
@@ -518,8 +523,8 @@ pub fn assemble(
                 .iter()
                 .any(|parent| parent.key == plan.id.key)
         });
-        let in_paths = !request.paths.is_empty()
-            && scopes_overlap(&record.scope, &request.scope(), &ledger.part_of_index());
+        let in_paths =
+            !request.paths.is_empty() && scopes_overlap(&record.scope, &request_scope, &parents);
         if under_goal || under_plan || in_paths {
             work.push(record);
         }
@@ -557,7 +562,7 @@ pub fn assemble(
         .iter()
         .filter(|r| r.kind.class() == Class::Normative && r.is_live() && !is_archived(r))
         .filter(|r| model.is_head(&r.id))
-        .filter(|r| in_scope(model, r, &organisational, request))
+        .filter(|r| in_scope(model, r, &organisational, request, &request_scope, &parents))
         .collect();
     normative.sort_by(|a, b| (normative_rank(a.kind), &a.id).cmp(&(normative_rank(b.kind), &b.id)));
     for record in normative {
@@ -660,6 +665,18 @@ pub fn assemble(
     // by `scope ref` on the goal and carries `supported_by @sim.obs.timestep-drift/1`,
     // and the observation is only reachable through it. One pass would drop it, which is
     // the difference between the bundle showing a contradiction and hiding it.
+    //
+    // Inclusion is monotone in `chosen` (path and `scope ref` are fixed, and an edge
+    // from a chosen record only adds), so the fixpoint is the same whatever order the
+    // records are visited in. That lets the edge test read one set of every record an
+    // already-selected record points at, grown as records are chosen, instead of
+    // re-walking every record's edges for every candidate.
+    let mut reached: BTreeSet<RevisionId> = BTreeSet::new();
+    for record in ledger.records() {
+        if selected.contains(&record.id) {
+            evidence_edge_targets(ledger, record, &mut reached);
+        }
+    }
     let mut empirical: Vec<&Record> = Vec::new();
     let mut chosen: BTreeSet<RevisionId> = BTreeSet::new();
     loop {
@@ -674,7 +691,7 @@ pub fn assemble(
                 continue;
             }
             let by_path = !request.paths.is_empty()
-                && (scopes_overlap(&record.scope, &request.scope(), &ledger.part_of_index())
+                && (scopes_overlap(&record.scope, &request_scope, &parents)
                     || watches(record)
                         .iter()
                         .any(|glob| glob_overlaps(glob, &request.paths)));
@@ -686,39 +703,14 @@ pub fn assemble(
                     .is_some_and(|t| organisational.contains(&t.id)),
                 _ => false,
             });
-            let by_edge = sorted_records(ledger).into_iter().any(|other| {
-                (selected.contains(&other.id) || chosen.contains(&other.id))
-                    && ([
-                        Relation::SupportedBy,
-                        Relation::VerifiedBy,
-                        Relation::DerivedFrom,
-                        Relation::DependsOn,
-                    ]
-                    .iter()
-                    .any(|relation| {
-                        other
-                            .targets(*relation)
-                            .iter()
-                            .filter_map(|r| ledger.resolve(r).ok().flatten())
-                            .any(|t| t.id == record.id)
-                    }) || other.acceptance.as_ref().is_some_and(|acceptance| {
-                        acceptance.checks.iter().any(|check| {
-                            check
-                                .verified_by
-                                .iter()
-                                .filter_map(|r| ledger.resolve(r).ok().flatten())
-                                .any(|t| t.id == record.id)
-                        })
-                    }) || other.claims.iter().any(|claim| {
-                        claim
-                            .supported_by
-                            .iter()
-                            .filter_map(|r| ledger.resolve(r).ok().flatten())
-                            .any(|t| t.id == record.id)
-                    }))
-            });
+            let by_edge = reached.contains(&record.id);
             if by_path || by_ref_scope || by_edge {
                 chosen.insert(record.id.clone());
+                // A chosen record's own edges reach further, as a selected one's do.
+                // Every revision with this id counts, as the full scan counted them.
+                for other in ledger.records().iter().filter(|o| o.id == record.id) {
+                    evidence_edge_targets(ledger, other, &mut reached);
+                }
                 empirical.push(record);
                 added = true;
             }
@@ -1284,6 +1276,8 @@ fn in_scope(
     record: &Record,
     organisational: &[RevisionId],
     request: &Request,
+    request_scope: &[ScopeTerm],
+    parents: &crate::model::PartOfIndex,
 ) -> bool {
     let ledger = model.ledger();
     if record.scope.contains(&ScopeTerm::All) {
@@ -1300,8 +1294,38 @@ fn in_scope(
     if by_ref {
         return true;
     }
-    !request.paths.is_empty()
-        && scopes_overlap(&record.scope, &request.scope(), &ledger.part_of_index())
+    !request.paths.is_empty() && scopes_overlap(&record.scope, request_scope, parents)
+}
+
+/// Every record `record` points at by an edge that selects an observation in step 8:
+/// `supported_by`, `verified_by`, `derived_from` and `depends_on`, an acceptance check's
+/// `verified_by`, and a claim's `supported_by`.
+fn evidence_edge_targets(ledger: &Ledger, record: &Record, out: &mut BTreeSet<RevisionId>) {
+    let relations = [
+        Relation::SupportedBy,
+        Relation::VerifiedBy,
+        Relation::DerivedFrom,
+        Relation::DependsOn,
+    ];
+    let checks = record
+        .acceptance
+        .iter()
+        .flat_map(|acceptance| acceptance.checks.iter())
+        .flat_map(|check| check.verified_by.iter());
+    let claims = record
+        .claims
+        .iter()
+        .flat_map(|claim| claim.supported_by.iter());
+    let references = relations
+        .iter()
+        .flat_map(|relation| record.targets(*relation).iter())
+        .chain(checks)
+        .chain(claims);
+    for reference in references {
+        if let Some(target) = ledger.resolve(reference).ok().flatten() {
+            out.insert(target.id.clone());
+        }
+    }
 }
 
 /// Whether a watch glob overlaps any requested path, by the conservative D-010 prefix

@@ -2928,6 +2928,7 @@ fn review_queue(
     );
 
     if !at_risk_only {
+        prime_distance_notes(session, &stale);
         text.push_str(&format!("\nSTALE ({})\n", stale.len()));
         let id_width = width(stale.iter().map(|s| s.id.to_string().len()), 3);
         let kind_width = width(
@@ -3061,6 +3062,23 @@ fn review_queue(
     Ok(Output::text(text).with_result(result))
 }
 
+/// Counts every [`distance_note`] range in one walk, rather than one `rev-list` each.
+fn prime_distance_notes(session: &Session, stale: &[&akr_core::freshness::Stale]) {
+    let Some(repository) = &session.repository else {
+        return;
+    };
+    let pairs: Vec<(akr_core::model::Commit, akr_core::model::Commit)> = stale
+        .iter()
+        .filter_map(|entry| match (&entry.observed_at, &entry.cause) {
+            (Some(observed), akr_core::freshness::StaleCause::Watch { commit, .. }) => {
+                Some((observed.clone(), commit.clone()))
+            }
+            _ => None,
+        })
+        .collect();
+    repository.prime_commit_counts(&pairs);
+}
+
 /// How far the observation sits behind the commit that invalidated it.
 ///
 /// Purely informative, and silently absent when git cannot answer — a missing count is
@@ -3076,11 +3094,10 @@ fn distance_note(
     let Some(repository) = &session.repository else {
         return String::new();
     };
-    match repository.commits_in(Some(observed), commit) {
-        Ok(commits) if !commits.is_empty() => format!(
-            " ({} commit{} behind the match)",
-            commits.len(),
-            if commits.len() == 1 { "" } else { "s" }
+    match repository.commit_count_in(observed, commit) {
+        Ok(count) if count > 0 => format!(
+            " ({count} commit{} behind the match)",
+            if count == 1 { "" } else { "s" }
         ),
         _ => String::new(),
     }

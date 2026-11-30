@@ -670,13 +670,20 @@ pub fn akr_files_at(
     repository: &Repository,
     commit: &Commit,
 ) -> Result<Vec<(String, String)>, ChangeError> {
+    let paths: Vec<String> = repository
+        .run_ls_tree(commit)?
+        .into_iter()
+        .filter(|path| {
+            path.starts_with(".akr/")
+                && path.ends_with(".akr")
+                && !crate::secrets::is_private_path(path)
+        })
+        .collect();
+    // One batch read for every file, rather than a `git show` each.
+    repository.prime_files_at(commit, paths.iter().map(String::as_str));
     let mut out = Vec::new();
-    for path in repository.run_ls_tree(commit)? {
-        if path.starts_with(".akr/")
-            && path.ends_with(".akr")
-            && !crate::secrets::is_private_path(&path)
-            && let Some(text) = repository.file_at(commit, &path)?
-        {
+    for path in paths {
+        if let Some(text) = repository.file_at(commit, &path)? {
             out.push((path, text));
         }
     }

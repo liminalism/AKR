@@ -779,6 +779,24 @@ record akr.decision.mcp-takes-workspace-per-call/1 : decision {
     author "dk"
 }
 
+record akr.decision.no-unified-mcp-with-dustrag-or-exprim/1 : decision {
+    title "AKR, DustRAG and exprim stay separate MCPs; no gateway or unified server"
+    state proposed
+    scope [ path "crates/akr-core/src/store/**", path "crates/akr-mcp/**" ]
+    topic unified-mcp
+    decision """
+        AKR, DustRAG and exprim keep their own MCP servers and improve independently. No gateway, unified MCP or "Squire" coordination layer is built in front of them, and DustRAG does not rank AKR records at runtime. `akr export search` stays, so a user can still load a ledger into DustRAG as an ordinary dataset.
+        """
+    context """
+        The user owns all three and judged that they serve separate uses, so improving each is enough. The measurements agreed. AKR's slowness was its stale-index and freshness path, fixed inside AKR, not its search engine. On 98 real agent queries, DustRAG TF-IDF ranked ledger records worse than AKR's BM25 and fusion added nothing (akr.observation.tfidf-does-not-beat-bm25-on-real-queries). A gateway prototype (D:/projects/knowledge-gateway, uncommitted) was stopped part-way. Rejected: DustRAG as the ledger's index (full rebuild per write, no kind or state filters); a gateway with an optional TF-IDF ranker (no measured gain). The Scutifer review (scutifer.md) assumes such a layer; its single-project mechanisms are adopted per project instead.
+        """
+    consequences """
+        Speed work stays inside each project: AKR's own caches, memos and an in-process ledger memo for akr-mcp. Cross-project ideas (shared workspace state, routing, reference resolution across backends) are out of scope unless this decision is superseded. Agents use each MCP directly; any cross-project reference is followed by hand.
+        """
+    supported_by [ @akr.observation.tfidf-does-not-beat-bm25-on-real-queries ]
+    author "dk"
+}
+
 record akr.decision.one-agent-brief-states-the-purpose/1 : decision {
     title "One agent brief, and it says what the ledger is for"
     state active

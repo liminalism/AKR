@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.1"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:8af3228cbbad7a07ffd540bed355958544897d7e283b2ba8cb5ce3d36c5e2cfe"
+    source_graph "sha256:ff68818983402b908ca114e5061745df21972e474ee0f537984837ea72d820b3"
 }
 
 source ".akr/project.akr" {
@@ -19,8 +19,8 @@ source ".akr/records/akr/assessments.akr" {
 }
 
 source ".akr/records/akr/decisions.akr" {
-    hash "sha256:0e082358f50c889eb07e48bd5c9de4877fd3c91f17ede1723c91c16983958144"
-    records 47
+    hash "sha256:bc4bf175f187e931254a09d2bfa74b00ad0d5a29c7117b4803d2532f7f5866e4"
+    records 48
 }
 
 source ".akr/records/akr/evidence.akr" {
@@ -34,8 +34,8 @@ source ".akr/records/akr/milestones.akr" {
 }
 
 source ".akr/records/akr/observations.akr" {
-    hash "sha256:56769fc887b60df0a12759e3d9b12b099842323e26f50efaed5e7f18868edf9d"
-    records 13
+    hash "sha256:b235f5158fe674a86512db2c252c24155b9e4e97baaab4a0af99fa60ba6289a3"
+    records 14
 }
 
 source ".akr/records/akr/papercuts.akr" {
@@ -49,8 +49,8 @@ source ".akr/records/akr/requirements.akr" {
 }
 
 source ".akr/records/akr/work.akr" {
-    hash "sha256:e102fc59d8117c374053b7d7276f0c48ed6f343f394cb13bf9f6fd40b4c1ed18"
-    records 87
+    hash "sha256:03afad52d1d6d45b844f0fe4944b2a3d372d34f8175d5028b212de224a503991"
+    records 88
 }
 
 resolution @akr.assessment.papercut-reconciliation-2026-08-27/1 {
@@ -123,6 +123,12 @@ resolution @akr.decision.mcp-budgeted-and-instrumented/3 {
     slot supported_by
     to @akr.evidence.mcp-budget-and-skew-suite/1
     hash "sha256:2739b44b6f4cee18b6b2772254e05e5d68972b4824e89d91946f3296ad9b2c0c"
+}
+
+resolution @akr.decision.no-unified-mcp-with-dustrag-or-exprim/1 {
+    slot supported_by
+    to @akr.observation.tfidf-does-not-beat-bm25-on-real-queries/1
+    hash "sha256:875bd74d557ae76f3fe75c1d79410ff7418638d60b1fdde6a2aecb0d858b5980"
 }
 
 resolution @akr.decision.one-writer-at-a-time/1 {
@@ -1351,6 +1357,11 @@ seal @akr.observation.sys-build-cost-with-fact-cache/2 {
     hash "sha256:29980ffb322fe0c565aef04a51423d749adf24fd34c56c24c80d187e1d74ab7c"
 }
 
+seal @akr.observation.tfidf-does-not-beat-bm25-on-real-queries/1 {
+    state verified
+    hash "sha256:875bd74d557ae76f3fe75c1d79410ff7418638d60b1fdde6a2aecb0d858b5980"
+}
+
 seal @akr.observation.the-normative-layer-is-stuck-at-proposed/1 {
     state verified
     hash "sha256:50c1c07096dc47626988e639cf6ba4ba6887d4c51e1a09b4459c650ced138923"
@@ -2134,6 +2145,11 @@ seal @akr.work.errors-that-withhold-what-akr-already-knows/1 {
 seal @akr.work.explain-registry-acceptance-parity/1 {
     state completed
     hash "sha256:00b4e2d56df739da87972eb3f36a18c143196dc41e213f13e557a811bbfd564a"
+}
+
+seal @akr.work.export-search-projection/1 {
+    state completed
+    hash "sha256:19bd7e39e86c5238a2796ffe8b6c97a58fd03a231aea15b3fc6ff993d2a12280"
 }
 
 seal @akr.work.four-guidance-gaps-answered/1 {

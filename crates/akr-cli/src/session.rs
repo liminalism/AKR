@@ -531,7 +531,10 @@ fn source_graph_commit(
         return None;
     }
 
+    let paths = || sources.iter().map(|source| source.path.as_str());
     let contains_graph = |commit: &Commit| {
+        // One batch read of every source at this commit, rather than a `git show` each.
+        repository.prime_files_at(commit, paths());
         sources.iter().all(|source| {
             repository
                 .file_at(commit, &source.path)
@@ -546,6 +549,8 @@ fn source_graph_commit(
         return contains_graph(requested).then(|| requested.clone());
     }
 
+    // In parallel, and against the fact cache: the same `HEAD` gives the same answers.
+    repository.prime_commits_touching(paths());
     let mut candidates: Vec<Commit> = sources
         .iter()
         .filter_map(|source| {

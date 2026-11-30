@@ -230,6 +230,19 @@ record akr.observation.sys-build-cost-with-fact-cache/2 : observation {
     author "dk"
 }
 
+record akr.observation.tfidf-does-not-beat-bm25-on-real-queries/1 : observation {
+    title "On 98 real agent queries, DustRAG TF-IDF ranks ledger records worse than AKR's BM25, and fusing them adds nothing"
+    state verified
+    statement """
+        Query set: 167 search-then-use pairs mined from Claude Code transcripts (the query, and the record key the agent used next through get, context, revise, trace or complete). 98 survive filtering to live records: 71 on SaveYourSkin and 27 on nofurthercontact. Corpora were made with `akr export search` and imported into DustRAG with `--lexical tfidf`, ranked with its `rank` tool (query_top_k). recall@5 / recall@10 / MRR@10. SYS: BM25 0.437/0.577/0.288, TF-IDF 0.380/0.507/0.247, RRF fused 0.423/0.577/0.296. nofurthercontact: BM25 0.370/0.519/0.248, TF-IDF 0.333/0.444/0.231, fused 0.444/0.519/0.255. In the SYS top 10, 8 targets were found only by BM25 and 3 only by TF-IDF. FTS5 variants (porter stemming, stopword removal, a title weight of 3) gave no gain over plain BM25 either. Caveat: the gold target is what the agent used next, often after seeing BM25 results, which may favour BM25; even so, fusion never moved recall@10. Conclusion: no outside ranker for ledger search; about 42% of real targets still miss the top 10, so the gap is in how agents phrase queries or in what is indexed, not in the scoring function.
+        """
+    observed_at git:84fb14f0baefd301e251428408ed4ed229f9a563
+    method instrumented
+    watches [ "crates/akr-core/src/store/search.rs", "spec/schema/search.sql" ]
+    confidence medium
+    author "dk"
+}
+
 record akr.observation.the-normative-layer-is-stuck-at-proposed/1 : observation {
     title "akr.observation.the-normative-layer-is-stuck-at-proposed"
     state verified

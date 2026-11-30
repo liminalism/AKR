@@ -1148,8 +1148,11 @@ pub fn v016_after_acyclic(ledger: &Ledger) -> Vec<Diagnostic> {
 pub fn v017_disposition_complete(ledger: &Ledger) -> Vec<Diagnostic> {
     const RULE: RuleId = RuleId(17);
     let mut out = Vec::new();
+    // Sorted once: every `supersedes` edge scans the ledger for the superseded plan's
+    // children, and re-sorting it per edge was most of this rule's cost.
+    let records = ordered(ledger);
 
-    for record in ordered(ledger) {
+    for &record in &records {
         for disposition in &record.dispositions {
             if disposition.outcome.requires_into() && disposition.into.is_none() {
                 out.push(Diagnostic::error(
@@ -1185,7 +1188,7 @@ pub fn v017_disposition_complete(ledger: &Ledger) -> Vec<Diagnostic> {
             if superseded.kind.class() != Class::Planning {
                 continue;
             }
-            let children = children_of(ledger, &superseded.id);
+            let children = children_of(&records, &superseded.id);
             let missing: Vec<&Record> = children
                 .iter()
                 .copied()
@@ -1220,7 +1223,7 @@ pub fn v017_disposition_complete(ledger: &Ledger) -> Vec<Diagnostic> {
                 }
                 out.push(diagnostic);
             }
-            let child_keys: BTreeSet<&LogicalKey> = all_children_of(ledger, &superseded.id)
+            let child_keys: BTreeSet<&LogicalKey> = all_children_of(&records, &superseded.id)
                 .into_iter()
                 .map(|c| &c.id.key)
                 .collect();
@@ -1243,9 +1246,10 @@ pub fn v017_disposition_complete(ledger: &Ledger) -> Vec<Diagnostic> {
 }
 
 /// Live planning records whose `part_of` pins the given revision.
-fn children_of<'a>(ledger: &'a Ledger, parent: &RevisionId) -> Vec<&'a Record> {
-    ordered(ledger)
-        .into_iter()
+fn children_of<'a>(records: &[&'a Record], parent: &RevisionId) -> Vec<&'a Record> {
+    records
+        .iter()
+        .copied()
         .filter(|candidate| {
             candidate.kind.class() == Class::Planning
                 && candidate.is_live()
@@ -1262,9 +1266,10 @@ fn children_of<'a>(ledger: &'a Ledger, parent: &RevisionId) -> Vec<&'a Record> {
 /// revision or floating to its key). Used by `AKR-R016` so that completing, abandoning, or
 /// re-parenting a dispositioned child never invalidates the historical disposition block
 /// on the superseding parent.
-fn all_children_of<'a>(ledger: &'a Ledger, parent: &RevisionId) -> Vec<&'a Record> {
-    ordered(ledger)
-        .into_iter()
+fn all_children_of<'a>(records: &[&'a Record], parent: &RevisionId) -> Vec<&'a Record> {
+    records
+        .iter()
+        .copied()
         .filter(|candidate| {
             candidate.kind.class() == Class::Planning
                 && candidate.targets(Relation::PartOf).iter().any(|t| {

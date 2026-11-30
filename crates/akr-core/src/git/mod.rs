@@ -298,6 +298,14 @@ struct Memo {
     topological: BTreeMap<String, Vec<Commit>>,
     /// (head, commit set) -> which of them that head does not reach.
     unreachable: BTreeMap<String, BTreeSet<Commit>>,
+    /// (from, to) -> how many commits `from..to` holds. See
+    /// [`Repository::prime_commit_counts`].
+    range_counts: BTreeMap<(String, String), usize>,
+    /// `rev-list --parents` tips -> its output. See [`Repository::parents_listing`].
+    parent_listings: BTreeMap<String, String>,
+    /// Canonical commit set -> their octopus merge-base. See
+    /// [`Repository::merge_base_all`].
+    merge_bases: BTreeMap<String, Option<Commit>>,
     /// The working tree's changed paths, for the one snapshot this memo describes.
     worktree: Option<BTreeSet<String>>,
     /// Path -> is it ignored.
@@ -903,6 +911,21 @@ impl Repository {
                 distinct.push(canonical);
             }
         }
+        let key = distinct
+            .iter()
+            .map(Commit::as_str)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(known) = self.memo(|memo| memo.merge_bases.get(&key).cloned()) {
+            return Ok(known);
+        }
+        let base = self.octopus_merge_base(&distinct)?;
+        self.memo(|memo| memo.merge_bases.insert(key, base.clone()));
+        Ok(base)
+    }
+
+    /// [`Self::merge_base_all`] over distinct canonical commits, asked of git.
+    fn octopus_merge_base(&self, distinct: &[Commit]) -> Result<Option<Commit>, GitError> {
         let Some((first, rest)) = distinct.split_first() else {
             return Ok(None);
         };
@@ -1103,6 +1126,95 @@ impl Repository {
             }
             memo.reachable.insert(commit.as_str().to_owned(), reachable);
         });
+    }
+
+    /// How many commits `(from, to]` holds: [`Self::commits_in`]'s length.
+    ///
+    /// Answered from [`Self::prime_commit_counts`] when that has seen the pair, and by
+    /// asking git otherwise.
+    ///
+    /// # Errors
+    /// [`GitError::CommandFailed`] if git cannot walk the range.
+    pub fn commit_count_in(&self, from: &Commit, to: &Commit) -> Result<usize, GitError> {
+        let key = (from.as_str().to_owned(), to.as_str().to_owned());
+        if let Some(count) = self.memo(|memo| memo.range_counts.get(&key).copied()) {
+            return Ok(count);
+        }
+        Ok(self.commits_in(Some(from), to)?.len())
+    }
+
+    /// The output of `rev-list --parents <tips>`: every commit they reach, with its
+    /// parents.
+    ///
+    /// Memoised, because the history below a set of commits cannot change: a long-lived
+    /// host asks the same walk on every call while `HEAD` and the tree stand still.
+    ///
+    /// # Errors
+    /// [`GitError::CommandFailed`] when the walk fails.
+    pub fn parents_listing(&self, tips: &[&str]) -> Result<String, GitError> {
+        let key = tips.join(" ");
+        if let Some(known) = self.memo(|memo| memo.parent_listings.get(&key).cloned()) {
+            return Ok(known);
+        }
+        let mut args: Vec<&str> = vec!["rev-list", "--parents"];
+        args.extend_from_slice(tips);
+        let text = self.run(&args)?;
+        self.memo(|memo| memo.parent_listings.insert(key, text.clone()));
+        Ok(text)
+    }
+
+    /// Counts `from..to` for many pairs from one `rev-list --parents` walk.
+    ///
+    /// A reader that reports how far each of many observations sits behind its match
+    /// asked one `rev-list` per observation; on SYS that was some three hundred processes.
+    /// The graph below every endpoint is walked once instead, and each count is the
+    /// commits `to` reaches that `from` does not, which is what `rev-list from..to`
+    /// lists. Best effort: if the walk fails — an endpoint git does not know, say —
+    /// nothing is recorded and [`Self::commit_count_in`] asks git pair by pair.
+    pub fn prime_commit_counts(&self, pairs: &[(Commit, Commit)]) {
+        let wanted: Vec<&(Commit, Commit)> = pairs
+            .iter()
+            .filter(|(from, to)| {
+                let key = (from.as_str().to_owned(), to.as_str().to_owned());
+                self.memo(|memo| !memo.range_counts.contains_key(&key))
+            })
+            .collect();
+        if wanted.len() < 2 {
+            return;
+        }
+        let mut tips: BTreeSet<String> = BTreeSet::new();
+        for (from, to) in &wanted {
+            tips.insert(self.canonical_commit(from).as_str().to_owned());
+            tips.insert(self.canonical_commit(to).as_str().to_owned());
+        }
+        let tips: Vec<&str> = tips.iter().map(String::as_str).collect();
+        let Ok(text) = self.parents_listing(&tips) else {
+            return;
+        };
+        let graph = ParentGraph::parse(&text);
+        let mut reach: BTreeMap<String, Vec<bool>> = BTreeMap::new();
+        let mut counts = Vec::with_capacity(wanted.len());
+        for (from, to) in &wanted {
+            let from_canonical = self.canonical_commit(from).as_str().to_owned();
+            let to_canonical = self.canonical_commit(to).as_str().to_owned();
+            for tip in [&from_canonical, &to_canonical] {
+                if !reach.contains_key(tip) {
+                    reach.insert(tip.clone(), graph.reachable(tip));
+                }
+            }
+            let (Some(below_from), Some(below_to)) =
+                (reach.get(&from_canonical), reach.get(&to_canonical))
+            else {
+                continue;
+            };
+            let count = below_to
+                .iter()
+                .zip(below_from)
+                .filter(|(in_to, in_from)| **in_to && !**in_from)
+                .count();
+            counts.push(((from.as_str().to_owned(), to.as_str().to_owned()), count));
+        }
+        self.memo(|memo| memo.range_counts.extend(counts));
     }
 
     /// The commits in `(from, to]`, newest first.
@@ -1550,6 +1662,15 @@ impl Repository {
         if let Some(known) = self.memo(|memo| memo.blobs.get(&key).cloned()) {
             return Ok(known);
         }
+        // Through the same `cat-file --batch` reader as a primed batch, so a path has one
+        // answer whoever asks first. `git show` alone refuses names cat-file reads fine: a
+        // Windows path past MAX_PATH ("Filename too long") and a file named with `^-`,
+        // both of which it reported as absent. It stays the fallback for anything the
+        // batch does not record, such as a tree.
+        self.prime_files_at(commit, [path]);
+        if let Some(known) = self.memo(|memo| memo.blobs.get(&key).cloned()) {
+            return Ok(known);
+        }
         let canonical = self.canonical_commit(commit);
         let content = match self.run(&["show", &format!("{}:{path}", canonical.as_str())]) {
             Ok(text) => Some(text),
@@ -1558,6 +1679,43 @@ impl Repository {
         };
         self.memo(|memo| memo.blobs.insert(key, content.clone()));
         Ok(content)
+    }
+
+    /// Reads many paths at one commit through a single `cat-file --batch` process, into
+    /// the memo [`Self::file_at`] answers from.
+    ///
+    /// Best effort, like [`Self::prime_commits_touching`]: only a blob or a missing path
+    /// is recorded, and a failed batch records nothing, so whatever this leaves out
+    /// `file_at` asks `git show` about. On Windows that is one process instead of one per
+    /// path.
+    pub fn prime_files_at<'a>(&self, commit: &Commit, paths: impl IntoIterator<Item = &'a str>) {
+        let wanted: Vec<&str> = paths
+            .into_iter()
+            .filter(|path| !path.contains('\n'))
+            .filter(|path| {
+                let key = (commit.as_str().to_owned(), (*path).to_owned());
+                self.memo(|memo| !memo.blobs.contains_key(&key))
+            })
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        let canonical = self.canonical_commit(commit);
+        let input: String = wanted
+            .iter()
+            .map(|path| format!("{}:{path}\n", canonical.as_str()))
+            .collect();
+        let Ok(bytes) = self.run_bytes_with_stdin(&["cat-file", "--batch"], &input) else {
+            return;
+        };
+        let answers = parse_cat_file_batch(&bytes, wanted.len());
+        self.memo(|memo| {
+            for (path, answer) in wanted.iter().zip(answers) {
+                let Some(content) = answer else { continue };
+                memo.blobs
+                    .insert((commit.as_str().to_owned(), (*path).to_owned()), content);
+            }
+        });
     }
 
     /// Reads one path at many commits through a single `cat-file --batch` process.
@@ -2397,9 +2555,26 @@ impl Repository {
         run_in(&self.root, args)
     }
 
-    fn run_with_stdin<S: AsRef<OsStr>>(&self, args: &[S], input: &str) -> Result<String, GitError> {
+    /// Runs git with `input` on stdin and returns its whole output, plus whether every
+    /// byte of `input` was written.
+    ///
+    /// Stdin is written on its own thread while [`std::process::Child::wait_with_output`]
+    /// drains stdout and stderr. Writing all of it first and reading afterwards deadlocks
+    /// as soon as both pipes fill: `cat-file --batch` answers as it reads, so once the
+    /// request outgrows the pipe (about 70 KB of paths, a ledger near a thousand files)
+    /// git blocks writing an answer nobody reads while we block writing a question it
+    /// will not take.
+    fn output_with_input<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        input: &str,
+    ) -> Result<(std::process::Output, std::io::Result<()>), GitError> {
         use std::io::Write as _;
         use std::process::Stdio;
+        let failed = |e: std::io::Error| GitError::CommandFailed {
+            subcommand: describe(args),
+            stderr: e.to_string(),
+        };
         let mut child = command()
             .args(args)
             .current_dir(&self.root)
@@ -2407,20 +2582,25 @@ impl Repository {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|e| GitError::CommandFailed {
-                subcommand: describe(args),
-                stderr: e.to_string(),
-            })?;
-        if let Some(stdin) = child.stdin.as_mut() {
-            let _ = stdin.write_all(input.as_bytes());
-        }
-        drop(child.stdin.take());
-        let output = child
-            .wait_with_output()
-            .map_err(|e| GitError::CommandFailed {
-                subcommand: describe(args),
-                stderr: e.to_string(),
-            })?;
+            .map_err(failed)?;
+        let writer = child.stdin.take().map(|mut stdin| {
+            let bytes = input.as_bytes().to_vec();
+            // Dropping `stdin` at the end of the closure closes the pipe, which is git's
+            // end of input.
+            std::thread::spawn(move || stdin.write_all(&bytes))
+        });
+        let output = child.wait_with_output().map_err(failed)?;
+        let written = match writer {
+            Some(handle) => handle
+                .join()
+                .unwrap_or_else(|_| Err(std::io::Error::other("stdin writer panicked"))),
+            None => Ok(()),
+        };
+        Ok((output, written))
+    }
+
+    fn run_with_stdin<S: AsRef<OsStr>>(&self, args: &[S], input: &str) -> Result<String, GitError> {
+        let (output, _written) = self.output_with_input(args, input)?;
         Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
@@ -2429,40 +2609,19 @@ impl Repository {
         args: &[S],
         input: &str,
     ) -> Result<Vec<u8>, GitError> {
-        use std::io::Write as _;
-        use std::process::Stdio;
-        let mut child = command()
-            .args(args)
-            .current_dir(&self.root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| GitError::CommandFailed {
-                subcommand: describe(args),
-                stderr: e.to_string(),
-            })?;
-        if let Some(stdin) = child.stdin.as_mut() {
-            stdin
-                .write_all(input.as_bytes())
-                .map_err(|e| GitError::CommandFailed {
-                    subcommand: describe(args),
-                    stderr: e.to_string(),
-                })?;
-        }
-        drop(child.stdin.take());
-        let output = child
-            .wait_with_output()
-            .map_err(|e| GitError::CommandFailed {
-                subcommand: describe(args),
-                stderr: e.to_string(),
-            })?;
+        let (output, written) = self.output_with_input(args, input)?;
         if !output.status.success() {
             return Err(GitError::CommandFailed {
                 subcommand: describe(args),
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             });
         }
+        // A process that succeeded without taking all of its input answered a question
+        // that was never fully asked.
+        written.map_err(|e| GitError::CommandFailed {
+            subcommand: describe(args),
+            stderr: e.to_string(),
+        })?;
         Ok(output.stdout)
     }
 
@@ -2475,29 +2634,7 @@ impl Repository {
         args: &[S],
         input: &str,
     ) -> Result<Vec<u8>, GitError> {
-        use std::io::Write as _;
-        use std::process::Stdio;
-        let mut child = command()
-            .args(args)
-            .current_dir(&self.root)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| GitError::CommandFailed {
-                subcommand: describe(args),
-                stderr: e.to_string(),
-            })?;
-        if let Some(stdin) = child.stdin.as_mut() {
-            let _ = stdin.write_all(input.as_bytes());
-        }
-        drop(child.stdin.take());
-        let output = child
-            .wait_with_output()
-            .map_err(|e| GitError::CommandFailed {
-                subcommand: describe(args),
-                stderr: e.to_string(),
-            })?;
+        let (output, _written) = self.output_with_input(args, input)?;
         match output.status.code() {
             Some(0 | 1) => Ok(output.stdout),
             _ => Err(GitError::CommandFailed {
@@ -2631,6 +2768,93 @@ fn describe<S: AsRef<OsStr>>(args: &[S]) -> String {
 /// How [`run_in`] begins the error for a git it could not start at all.
 const GIT_NOT_FOUND: &str = "git is not installed or not on PATH";
 
+/// A commit graph read from `rev-list --parents`, indexed for repeated reachability walks.
+struct ParentGraph {
+    /// Commit -> its index.
+    index: BTreeMap<String, usize>,
+    /// Index -> the indices of its parents that the walk listed.
+    parents: Vec<Vec<usize>>,
+}
+
+impl ParentGraph {
+    fn parse(text: &str) -> Self {
+        let lines: Vec<Vec<&str>> = text
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .filter(|hashes| !hashes.is_empty())
+            .collect();
+        let index: BTreeMap<String, usize> = lines
+            .iter()
+            .enumerate()
+            .map(|(position, hashes)| (hashes[0].to_owned(), position))
+            .collect();
+        let parents = lines
+            .iter()
+            .map(|hashes| {
+                hashes[1..]
+                    .iter()
+                    .filter_map(|parent| index.get(*parent).copied())
+                    .collect()
+            })
+            .collect();
+        Self { index, parents }
+    }
+
+    /// Which commits `tip` reaches, itself included, as a mask over the graph's indices;
+    /// all false for a commit the walk did not list.
+    fn reachable(&self, tip: &str) -> Vec<bool> {
+        let mut seen = vec![false; self.parents.len()];
+        let mut stack: Vec<usize> = self.index.get(tip).copied().into_iter().collect();
+        while let Some(at) = stack.pop() {
+            if std::mem::replace(&mut seen[at], true) {
+                continue;
+            }
+            stack.extend(self.parents[at].iter().copied());
+        }
+        seen
+    }
+}
+
+/// The answers of a `cat-file --batch` run over `count` requests, in request order.
+///
+/// `Some(Some(text))` for a blob, read as `git show` would print it; `Some(None)` for a
+/// missing object; `None` for anything else (a tree, an ambiguous name, a truncated
+/// response), which the caller leaves to be asked again. A malformed response stops the
+/// parse, and every later answer is `None`.
+fn parse_cat_file_batch(bytes: &[u8], count: usize) -> Vec<Option<Option<String>>> {
+    let mut answers = Vec::with_capacity(count);
+    let mut cursor = 0usize;
+    while answers.len() < count {
+        let Some(relative_end) = bytes[cursor..].iter().position(|byte| *byte == b'\n') else {
+            break;
+        };
+        let header = String::from_utf8_lossy(&bytes[cursor..cursor + relative_end]).into_owned();
+        cursor += relative_end + 1;
+        if header.ends_with(" missing") {
+            answers.push(Some(None));
+            continue;
+        }
+        let mut fields = header.split_whitespace();
+        let kind = fields.nth(1);
+        let Some(size) = fields.next().and_then(|value| value.parse::<usize>().ok()) else {
+            break;
+        };
+        let content_end = cursor.saturating_add(size);
+        if content_end > bytes.len() {
+            break;
+        }
+        let blob = (kind == Some("blob"))
+            .then(|| String::from_utf8_lossy(&bytes[cursor..content_end]).into_owned());
+        answers.push(blob.map(Some));
+        cursor = content_end;
+        if bytes.get(cursor) == Some(&b'\n') {
+            cursor += 1;
+        }
+    }
+    answers.resize(count, None);
+    answers
+}
+
 fn run_in<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Result<String, GitError> {
     let output = command()
         .args(args)
@@ -2696,9 +2920,8 @@ pub fn ancestry_over(
         canonical_set.insert(canonical);
     }
 
-    let mut args: Vec<String> = vec!["rev-list".to_owned(), "--parents".to_owned()];
-    args.extend(canonical_set.iter().map(|c| c.as_str().to_owned()));
-    let text = repository.run(&args)?;
+    let tips: Vec<&str> = canonical_set.iter().map(Commit::as_str).collect();
+    let text = repository.parents_listing(&tips)?;
 
     let mut dag: BTreeMap<Commit, Vec<Commit>> = BTreeMap::new();
     for line in text.lines().filter(|l| !l.trim().is_empty()) {

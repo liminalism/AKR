@@ -987,7 +987,7 @@ record akr.work.explain-registry-acceptance-parity/1 : work {
 
 record akr.work.export-search-projection/1 : work {
     title "akr export search writes the search projection as a DustRAG CEF corpus"
-    state proposed
+    state completed
     scope [
         path "crates/akr-cli/src/args.rs",
         path "crates/akr-cli/src/commands.rs",
@@ -1010,6 +1010,7 @@ record akr.work.export-search-projection/1 : work {
                 """
             method command
             command "cargo test --workspace"
+            passed_at git:84fb14f0baefd301e251428408ed4ed229f9a563
         }
     }
     depends_on [ @akr.decision.search-cache-separate-from-index ]
@@ -3902,6 +3903,37 @@ record akr.work.validate-commits-before-write/1 : work {
         }
     }
     derived_from [ @akr.papercut.collated-35-papercuts-from-kitchen-concept-lege ]
+}
+
+record akr.work.warm-read-command-cost/1 : work {
+    title "Warm read commands are slow on large ledgers"
+    state proposed
+    scope [
+        path "crates/akr-cli/src/**",
+        path "crates/akr-core/src/**",
+        path "crates/akr-mcp/src/**"
+    ]
+    intent """
+        Make the warm read commands (context, review-queue, start, get, and their MCP tools)
+        fast on a large ledger such as SaveYourSkin, without changing a byte of their output.
+        """
+    trace [
+        "Context on SYS spent 7 of 12 s in assemble step 8: for each of 2071 empirical candidates it re-sorted and re-resolved every record's edges.",
+        "Step 8 now reads one set of edge targets from selected and chosen records, grown as records are chosen; inclusion is monotone, so the fixpoint and output are unchanged.",
+        "source_graph_commit ran 21 sequential log --follow and a git show per source, 3.2 s on SYS; now primes the HEAD-keyed touching cache and batches reads through cat-file.",
+        "review-queue spawned one rev-list per stale entry for its commits-behind note, 299 on SYS; one rev-list --parents walk now counts every pair in process.",
+        "start read every HEAD .akr file with its own git show; it now batches them through cat-file, as source_graph_commit does.",
+        "start validated the whole HEAD ledger only to count errors it discards when the working tree is clean; that validation now runs only when needed.",
+        "V-017 re-sorted all 2711 records twice per supersedes edge to find children; 379 ms of every resolve on SYS. It now sorts once and scans the sorted slice.",
+        "MCP re-ran ancestry_over's rev-list --parents and freshness's octopus merge-base on every call; both are pure in their commit sets, so the shared memo keeps them.",
+        "Left: six warm git spawns per freshness derive (ancestry probes and merge diff-trees off the range graph), about 0.45 s; persisting them needs a gc-safe cache design.",
+        "Left: get re-parses its record file at about nine historical commits to date trace entries; a trace-introduction fact cache would remove it, but is new cache design.",
+        "Left: MCP reparses and re-resolves the whole ledger per call; reusing a session across calls keyed on file stamps is a design change, not a fix.",
+        "Adversarial review found batched cat-file reads deadlocked past ~70 KB of paths: stdin was written whole before stdout was read. Now written on its own thread.",
+        "The 42-run proof missed it: current ledgers hold 9 to 20 files, and a cold cache fills the blob memo first. A 2,000-file test now guards it.",
+        "file_at now reads through the same batch as priming, so a long Windows path or a `^-` name has one answer whoever asks first; git show called them absent."
+    ]
+    author "dk"
 }
 
 record akr.work.what-an-unversioned-relation-means/1 : work {

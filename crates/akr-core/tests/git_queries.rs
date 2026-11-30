@@ -774,3 +774,194 @@ fn no_ff_merge_into_older_main_does_not_falsely_stale_branch_observation() {
     let queue2 = akr_core::freshness::derive(&ledger, &git2, &after, today).expect("derive");
     assert_eq!(queue2.stale.len(), 1);
 }
+
+// -------------------------------------------------------------------------------------
+// Batched answers: each must equal the one-process-per-question answer it stands in for
+// -------------------------------------------------------------------------------------
+
+#[test]
+fn primed_file_reads_answer_exactly_as_git_show_does() {
+    let mut repo = TempRepo::new("git-prime-files");
+    repo.write("dir/a.akr", "first\n");
+    repo.write("b.akr", "no trailing newline");
+    repo.write("dir/empty.akr", "");
+    repo.write("dir/crlf.akr", "one\r\ntwo\r\n");
+    repo.write("dir/utf8.akr", "caf\u{e9} \u{2014} na\u{ef}ve\n");
+    let c1 = commit(&repo.commit("c1"));
+    repo.write("dir/a.akr", "second\n");
+    repo.remove("b.akr");
+    let c2 = commit(&repo.commit("c2"));
+
+    let paths = [
+        "dir/a.akr",
+        "b.akr",
+        "dir/empty.akr",
+        "dir/crlf.akr",
+        "dir/utf8.akr",
+        "dir",
+        "never/there.akr",
+        "a path with spaces.akr",
+    ];
+    for at in [&c1, &c2] {
+        let plain = Repository::open(repo.root()).expect("opens");
+        let primed = Repository::open(repo.root()).expect("opens");
+        primed.prime_files_at(at, paths);
+        for path in paths {
+            assert_eq!(
+                primed.file_at(at, path).expect("primed"),
+                plain.file_at(at, path).expect("git show"),
+                "{path} at {at}"
+            );
+        }
+    }
+
+    // A commit git does not have leaves the batch empty-handed, not wrong.
+    let absent = commit("0123456789abcdef0123456789abcdef01234567");
+    let primed = Repository::open(repo.root()).expect("opens");
+    primed.prime_files_at(&absent, paths);
+    let plain = Repository::open(repo.root()).expect("opens");
+    for path in paths {
+        assert_eq!(
+            primed.file_at(&absent, path).expect("primed"),
+            plain.file_at(&absent, path).expect("git show"),
+        );
+    }
+}
+
+#[test]
+fn primed_commit_counts_equal_the_rev_list_ranges() {
+    let mut repo = TempRepo::new("git-prime-counts");
+    let root = commit(&repo.commit_file("a.txt", "0\n", "root"));
+    let c1 = commit(&repo.commit_file("a.txt", "1\n", "c1"));
+    repo.branch("side");
+    let s1 = commit(&repo.commit_file("side.txt", "1\n", "s1"));
+    let s2 = commit(&repo.commit_file("side.txt", "2\n", "s2"));
+    repo.checkout("main");
+    let c2 = commit(&repo.commit_file("a.txt", "2\n", "c2"));
+    let merged = commit(&repo.merge("side"));
+    let c3 = commit(&repo.commit_file("a.txt", "3\n", "c3"));
+    let all = [&root, &c1, &s1, &s2, &c2, &merged, &c3];
+
+    // Every ordered pair: forward, backward, across the merge, and from a sibling.
+    let pairs: Vec<(Commit, Commit)> = all
+        .iter()
+        .flat_map(|from| all.iter().map(|to| ((*from).clone(), (*to).clone())))
+        .collect();
+    let plain = Repository::open(repo.root()).expect("opens");
+    let primed = Repository::open(repo.root()).expect("opens");
+    primed.prime_commit_counts(&pairs);
+    for (from, to) in &pairs {
+        assert_eq!(
+            primed.commit_count_in(from, to).expect("primed"),
+            plain.commits_in(Some(from), to).expect("rev-list").len(),
+            "{from}..{to}"
+        );
+    }
+
+    // An endpoint git does not know fails the walk; every answer then comes from git,
+    // the error included.
+    let absent = commit("0123456789abcdef0123456789abcdef01234567");
+    let primed = Repository::open(repo.root()).expect("opens");
+    primed.prime_commit_counts(&[(absent.clone(), c3.clone()), (c1.clone(), c3.clone())]);
+    assert!(primed.commit_count_in(&absent, &c3).is_err());
+    assert_eq!(
+        primed.commit_count_in(&c1, &c3).expect("falls back"),
+        plain.commits_in(Some(&c1), &c3).expect("rev-list").len()
+    );
+}
+
+#[test]
+fn memoised_walks_repeat_their_first_answer() {
+    let mut repo = TempRepo::new("git-memo-walks");
+    let c1 = commit(&repo.commit_file("a.txt", "1\n", "c1"));
+    repo.branch("side");
+    let side = commit(&repo.commit_file("side.txt", "s\n", "side"));
+    repo.checkout("main");
+    let c2 = commit(&repo.commit_file("a.txt", "2\n", "c2"));
+    let git = Repository::open(repo.root()).expect("opens");
+
+    let first = git
+        .merge_base_all(&[side.clone(), c2.clone()])
+        .expect("octopus");
+    assert_eq!(first, Some(c1.clone()));
+    assert_eq!(
+        git.merge_base_all(&[side.clone(), c2.clone()])
+            .expect("memo"),
+        first
+    );
+
+    let tips = [c2.as_str(), side.as_str()];
+    let listing = git.parents_listing(&tips).expect("walk");
+    assert_eq!(listing.lines().count(), 3, "{listing}");
+    assert_eq!(git.parents_listing(&tips).expect("memo"), listing);
+    let a = ancestry_over(&git, [c1.clone(), c2.clone(), side.clone()]).expect("builds");
+    let b = ancestry_over(&git, [c1.clone(), c2.clone(), side.clone()]).expect("memo");
+    for (descendant, ancestor) in [(&c2, &c1), (&side, &c1), (&c2, &side)] {
+        assert_eq!(
+            a.is_descendant(descendant, ancestor),
+            b.is_descendant(descendant, ancestor)
+        );
+    }
+}
+
+/// A batch larger than a pipe in both directions must not deadlock.
+///
+/// `cat-file --batch` answers while it reads, so a request written whole before any answer
+/// is read stalls once both pipes fill: about 70 KB of paths, a ledger near a thousand
+/// files. A review caught `akr get` hanging on a 1,201-file ledger. This asks for 2,000
+/// files at once, each answer larger than its question, on a thread with a deadline so a
+/// regression fails rather than hangs the suite.
+#[test]
+fn priming_thousands_of_files_in_one_batch_does_not_deadlock() {
+    let mut repo = TempRepo::new("git-batch-no-deadlock");
+    let body = "x".repeat(200);
+    let paths: Vec<String> = (0..2_000)
+        .map(|n| format!(".akr/records/demo/a-reasonably-long-record-file-name-{n:05}.akr"))
+        .collect();
+    for path in &paths {
+        repo.write(path, &format!("{path}\n{body}\n"));
+    }
+    let head = commit(&repo.commit("two thousand files"));
+    let root = repo.root().to_path_buf();
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let git = Repository::open(&root).expect("opens");
+        git.prime_files_at(&head, paths.iter().map(String::as_str));
+        let all_read = paths.iter().all(|path| {
+            git.file_at(&head, path)
+                .expect("reads")
+                .is_some_and(|text| text.starts_with(path.as_str()))
+        });
+        let _ = done.send(all_read);
+    });
+    let all_read = finished
+        .recv_timeout(std::time::Duration::from_secs(120))
+        .expect("the batch read finished instead of deadlocking");
+    worker.join().expect("worker");
+    assert!(
+        all_read,
+        "every primed file reads back with its own contents"
+    );
+}
+
+/// A file `git show <rev>:<path>` cannot name still reads back through `file_at`.
+///
+/// `git show` parses `^-` as a revision suffix and fails, which `file_at` used to report
+/// as "absent", so the answer depended on whether a batch had primed the path first. Both
+/// now read through `cat-file --batch` and agree.
+#[test]
+fn file_at_reads_a_path_git_show_cannot_name() {
+    let mut repo = TempRepo::new("git-file-at-odd-name");
+    let path = ".akr/records/demo/obs^-old.akr";
+    let head = commit(&repo.commit_file(path, "kept\n", "odd name"));
+    let git = Repository::open(repo.root()).expect("opens");
+    assert_eq!(
+        git.file_at(&head, path).expect("reads"),
+        Some("kept\n".to_owned())
+    );
+    assert_eq!(
+        git.file_at(&head, ".akr/records/demo/absent.akr")
+            .expect("reads"),
+        None
+    );
+}

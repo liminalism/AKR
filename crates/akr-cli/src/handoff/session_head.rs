@@ -64,10 +64,15 @@ pub fn assemble(session: &Session, budget: Option<usize>) -> Result<Handoff, Env
         let head_files = change::akr_files_at(repository, head)
             .map_err(|error| EnvError::new("AKR-G001", error.to_string()))?;
         let (head_ledger, head_diagnostics, head_graph) = ledger_from_files(&head_files);
-        let head_errors = head_diagnostics
-            .iter()
-            .filter(|diagnostic| diagnostic.severity == Severity::Error)
-            .count();
+        // HEAD's own errors matter only when the working tree has some: validating the
+        // whole committed ledger just to discard the count was a third of a second on SYS.
+        let head_errors = || {
+            head_diagnostics
+                .iter()
+                .chain(&akr_core::validate::validate_all(&head_ledger))
+                .filter(|diagnostic| diagnostic.severity == Severity::Error)
+                .count()
+        };
         if current_errors == 0 {
             Snapshot {
                 overlay: change::delta(Some(&head_ledger), &session.ledger, &[]),
@@ -76,7 +81,7 @@ pub fn assemble(session: &Session, budget: Option<usize>) -> Result<Handoff, Env
                 origin: "working_tree",
                 excluded_diagnostics: 0,
             }
-        } else if head_errors == 0 {
+        } else if head_errors() == 0 {
             Snapshot {
                 ledger: head_ledger,
                 source_graph: head_graph,
@@ -88,7 +93,8 @@ pub fn assemble(session: &Session, budget: Option<usize>) -> Result<Handoff, Env
             return Err(EnvError::new(
                 "AKR-C031",
                 format!(
-                    "neither working-tree knowledge ({current_errors} errors) nor HEAD knowledge ({head_errors} errors) validates"
+                    "neither working-tree knowledge ({current_errors} errors) nor HEAD knowledge ({} errors) validates",
+                    head_errors()
                 ),
             )
             .help("run `akr check` for the working-tree diagnostics and repair the ledger before starting work"));
@@ -424,7 +430,6 @@ fn ledger_from_files(files: &[(String, String)]) -> (Ledger, Vec<Diagnostic>, St
     }
     let (ledger, lowered) = akr_core::syntax::lower_all(&parsed);
     diagnostics.extend(lowered);
-    diagnostics.extend(akr_core::validate::validate_all(&ledger));
     let graph =
         akr_core::hash::source_graph_hash(hashed.iter().map(|(path, hash)| (path.as_str(), hash)))
             .to_string();
