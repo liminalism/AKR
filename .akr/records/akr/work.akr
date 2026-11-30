@@ -3907,7 +3907,7 @@ record akr.work.validate-commits-before-write/1 : work {
 
 record akr.work.warm-read-command-cost/1 : work {
     title "Warm read commands are slow on large ledgers"
-    state proposed
+    state completed
     scope [
         path "crates/akr-cli/src/**",
         path "crates/akr-core/src/**",

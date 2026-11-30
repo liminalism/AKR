@@ -5,7 +5,7 @@ build {
     tool "akr 0.8.1"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:ff68818983402b908ca114e5061745df21972e474ee0f537984837ea72d820b3"
+    source_graph "sha256:67b4390251a29966647847c2c2acc5ae6426f4f0bb7ec9d34bc301e97db85dcf"
 }
 
 source ".akr/project.akr" {
@@ -49,7 +49,7 @@ source ".akr/records/akr/requirements.akr" {
 }
 
 source ".akr/records/akr/work.akr" {
-    hash "sha256:03afad52d1d6d45b844f0fe4944b2a3d372d34f8175d5028b212de224a503991"
+    hash "sha256:7bd9bef29e2131e8e01fddef34aecf5997656bb576c25279e1a4de78d0d2a343"
     records 88
 }
 
@@ -2430,6 +2430,11 @@ seal @akr.work.v105-source-hits-linear/1 {
 seal @akr.work.validate-commits-before-write/1 {
     state completed
     hash "sha256:40bdd62353274cd8741953b3e5576013c071624ac6295845fd020cd68072df3a"
+}
+
+seal @akr.work.warm-read-command-cost/1 {
+    state completed
+    hash "sha256:100e7d7d43975a3c1df4add9509ed4f3e5af8a8ace0bbfb4b7a3fc0915d11a4d"
 }
 
 seal @akr.work.what-an-unversioned-relation-means/1 {
