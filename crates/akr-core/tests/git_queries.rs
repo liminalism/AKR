@@ -1168,3 +1168,107 @@ fn file_at_reads_a_path_git_show_cannot_name() {
         None
     );
 }
+
+/// Trace dating, now read through one `cat-file --batch` for the whole search, names the
+/// commits the same search names when every version is read by `file_at`.
+///
+/// The trace grows by an entry on some commits and not others, other records come and go
+/// beside it, one version of the file does not parse, a revision 2 carries the trace on,
+/// and the newest entries are not committed at all.
+#[test]
+fn trace_dating_reads_history_as_file_at_does() {
+    let mut repo = TempRepo::new("git-trace-dating");
+    let path = ".akr/records/work.akr";
+    let render = |entries: &[String], revision: u32, others: usize| {
+        let mut text = String::from("akr 0.1\nproject fixtures\n");
+        for other in 0..others {
+            text.push_str(&format!(
+                "\nrecord fx.work.other{other}/1 : work {{\n    title \"Other {other}\"\n    state proposed\n    intent \"\"\"\n        Other.\n    \"\"\"\n}}\n"
+            ));
+        }
+        for at in 1..=revision {
+            text.push_str(&format!(
+                "\nrecord fx.work.dated/{at} : work {{\n    title \"Dated\"\n    state proposed\n    intent \"\"\"\n        Dated at {at}.\n    \"\"\"\n    trace [\n"
+            ));
+            for entry in entries {
+                text.push_str(&format!("        \"{entry}\",\n"));
+            }
+            text.push_str("    ]\n}\n");
+        }
+        text
+    };
+    let mut entries: Vec<String> = Vec::new();
+    let mut revision = 1;
+    for step in 0..26 {
+        if step % 3 != 1 {
+            entries.push(format!("reason number {step} for the work"));
+        }
+        if step == 15 {
+            revision = 2;
+        }
+        let text = if step == 9 {
+            "akr 0.1\nproject fixtures\n\nrecord {{{\n".to_owned()
+        } else {
+            render(&entries, revision, step % 4)
+        };
+        repo.commit_file(path, &text, &format!("step {step}"));
+        repo.commit_file("other.txt", &format!("{step}\n"), "unrelated");
+    }
+    let mut working = entries.clone();
+    working.push("written and not yet committed".to_owned());
+    working.push("nor this one".to_owned());
+
+    let git = Repository::open(repo.root()).expect("opens");
+    let key = akr_core::model::LogicalKey::parse("fx.work.dated").expect("key");
+    let dated = akr_core::git::trace_introductions(&git, path, &key, &working).expect("dates");
+
+    // The reference: every version of the file, oldest first, read one `file_at` at a time.
+    let plain = Repository::open(repo.root()).expect("opens");
+    let mut history = plain.commits_touching(path).expect("history");
+    history.reverse();
+    let held: Vec<usize> = history
+        .iter()
+        .map(|commit| {
+            let Some(text) = plain.file_at(commit, path).expect("version") else {
+                return 0;
+            };
+            let Some(file) = parse(&text, akr_core::diagnostics::FileId(0)).file else {
+                return 0;
+            };
+            let (ledger, _) = lower_all(&[(path.to_owned(), file)]);
+            let mut present = std::collections::BTreeSet::new();
+            for record in ledger.revisions_of(&key) {
+                if let Some(akr_core::model::ContentValue::Strings(found)) =
+                    record.get(akr_core::model::ContentSlot::Trace)
+                {
+                    present.extend(found.iter().cloned());
+                }
+            }
+            working
+                .iter()
+                .take_while(|entry| present.contains(*entry))
+                .count()
+        })
+        .collect();
+    // The search the old one-process-per-probe code ran, over those versions.
+    let mut expected: Vec<Option<Commit>> = vec![None; working.len()];
+    let mut from = 0;
+    for wanted in 1..=working.len() {
+        let (mut low, mut high) = (from, history.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if held[middle] >= wanted {
+                high = middle;
+            } else {
+                low = middle + 1;
+            }
+        }
+        if low == history.len() {
+            break;
+        }
+        expected[wanted - 1] = Some(history[low].clone());
+        from = low;
+    }
+    assert_eq!(dated, expected);
+    assert!(dated[0].is_some() && dated[working.len() - 1].is_none());
+}

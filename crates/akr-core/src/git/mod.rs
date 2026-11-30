@@ -3121,6 +3121,155 @@ fn parse_cat_file_batch(bytes: &[u8], count: usize) -> Vec<Option<Option<String>
     answers
 }
 
+/// [`Repository::file_at`] for one caller that reads versions one at a time, each choice
+/// depending on the last — a binary search — so they cannot be batched up front.
+///
+/// Every read the memo cannot answer goes to one long-lived `cat-file --batch` child,
+/// started on first need, instead of a process per read. The answer is recorded in the
+/// same memo, read as [`Repository::prime_files_at`] reads it, so it is the answer
+/// `file_at` gives whoever asks first. Anything the child cannot answer as a blob or a
+/// missing path — a tree, an ambiguous name, a child that would not start or stopped
+/// making sense — goes to `file_at` itself; after a failure the child is dropped and every
+/// later read goes there too.
+struct VersionReader<'a> {
+    repository: &'a Repository,
+    child: Option<CatFileChild>,
+    /// The child failed once; do not start another.
+    broken: bool,
+}
+
+impl<'a> VersionReader<'a> {
+    fn new(repository: &'a Repository) -> Self {
+        Self {
+            repository,
+            child: None,
+            broken: false,
+        }
+    }
+
+    /// The contents of `path` at `commit`, or `None` when it did not exist there.
+    fn file_at(&mut self, commit: &Commit, path: &str) -> Result<Option<String>, GitError> {
+        let key = (commit.as_str().to_owned(), path.to_owned());
+        if let Some(known) = self.repository.memo(|memo| memo.blobs.get(&key).cloned()) {
+            return Ok(known);
+        }
+        let Some(answer) = self.ask(commit, path) else {
+            return self.repository.file_at(commit, path);
+        };
+        self.repository
+            .memo(|memo| memo.blobs.insert(key, answer.clone()));
+        Ok(answer)
+    }
+
+    /// The child's answer, or `None` for anything [`Self::file_at`] must ask elsewhere.
+    fn ask(&mut self, commit: &Commit, path: &str) -> Option<Option<String>> {
+        if self.broken || path.contains('\n') {
+            return None;
+        }
+        if self.child.is_none() {
+            self.child = CatFileChild::spawn(&self.repository.root).ok();
+            self.broken = self.child.is_none();
+        }
+        let canonical = self.repository.canonical_commit(commit);
+        let request = format!("{}:{path}", canonical.as_str());
+        match self.child.as_mut()?.blob(&request) {
+            Ok(answer) => answer,
+            Err(_) => {
+                // Dropping the child kills and reaps it.
+                self.child = None;
+                self.broken = true;
+                None
+            }
+        }
+    }
+}
+
+/// One `git cat-file --batch` process, asked one object at a time.
+///
+/// Strictly one request in flight: [`Self::blob`] writes a line, flushes, and reads the
+/// whole answer — header, the stated number of bytes, the trailing newline — before it
+/// returns, so neither pipe ever holds more than one answer and neither side can block
+/// the other. (Writing every request first and reading afterwards is the deadlock
+/// [`Repository::output_with_input`] describes.) Stderr goes nowhere, so a chatty failure
+/// cannot fill a pipe nobody reads. The process is killed and reaped when this is
+/// dropped, on every path out of its owner, an unwinding panic included.
+struct CatFileChild {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+}
+
+impl CatFileChild {
+    fn spawn(root: &Path) -> std::io::Result<Self> {
+        use std::process::Stdio;
+        let mut child = command()
+            .args(["cat-file", "--batch"])
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(std::io::Error::other("cat-file pipes missing"));
+        };
+        Ok(Self {
+            child,
+            stdin,
+            stdout: std::io::BufReader::new(stdout),
+        })
+    }
+
+    /// One object: `Some(Some(text))` for a blob, `Some(None)` for a missing one, `None`
+    /// for an object that is not a blob or a name that is ambiguous. An error leaves the
+    /// conversation out of step, and the caller must drop the child.
+    fn blob(&mut self, request: &str) -> std::io::Result<Option<Option<String>>> {
+        use std::io::{BufRead as _, Read as _, Write as _};
+        self.stdin.write_all(request.as_bytes())?;
+        self.stdin.write_all(b"\n")?;
+        self.stdin.flush()?;
+        let mut line = Vec::new();
+        if self.stdout.read_until(b'\n', &mut line)? == 0 {
+            return Err(std::io::Error::other("cat-file closed its output"));
+        }
+        let header = String::from_utf8_lossy(&line);
+        let header = header.trim_end_matches('\n');
+        if header.ends_with(" missing") {
+            return Ok(Some(None));
+        }
+        if header.ends_with(" ambiguous") {
+            return Ok(None);
+        }
+        let mut fields = header.split_whitespace();
+        let kind = fields.nth(1);
+        let Some(size) = fields.next().and_then(|value| value.parse::<usize>().ok()) else {
+            return Err(std::io::Error::other(format!("cat-file said {header:?}")));
+        };
+        // The object and the newline git ends every answer with.
+        let mut content = vec![0; size + 1];
+        self.stdout.read_exact(&mut content)?;
+        if content.pop() != Some(b'\n') {
+            return Err(std::io::Error::other(
+                "cat-file answer did not end its object",
+            ));
+        }
+        if kind != Some("blob") {
+            return Ok(None);
+        }
+        Ok(Some(Some(String::from_utf8_lossy(&content).into_owned())))
+    }
+}
+
+impl Drop for CatFileChild {
+    fn drop(&mut self) {
+        // The process may have exited already, in which case both calls fail harmlessly;
+        // `wait` is what reaps it either way.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
 fn run_in<S: AsRef<OsStr>>(dir: &Path, args: &[S]) -> Result<String, GitError> {
     let output = command()
         .args(args)
@@ -3229,7 +3378,9 @@ pub fn ancestry_over(
 /// present never falls. That makes each boundary a binary search: about `log2(commits)`
 /// reads of the file per entry, every one of them memoised on the [`Repository`]. No
 /// persistent cache is involved, so there is nothing here that could serve a stale
-/// answer.
+/// answer. The reads go through one [`VersionReader`] — one `cat-file --batch` process
+/// for the whole search rather than one per probe, which on SYS was ten processes and
+/// half a second of every `akr get` on a work record.
 ///
 /// # Errors
 /// [`GitError`] when git cannot walk the path's history or read a version of the file.
@@ -3248,13 +3399,14 @@ pub fn trace_introductions(
     history.reverse();
 
     // How many leading entries the key's revisions hold at one commit.
+    let mut reader = VersionReader::new(repository);
     let mut held: BTreeMap<usize, usize> = BTreeMap::new();
     let mut held_at = |index: usize| -> Result<usize, GitError> {
         if let Some(known) = held.get(&index) {
             return Ok(*known);
         }
         let mut present: BTreeSet<String> = BTreeSet::new();
-        if let Some(text) = repository.file_at(&history[index], path)?
+        if let Some(text) = reader.file_at(&history[index], path)?
             && let Some(file) = crate::syntax::parse(&text, crate::diagnostics::FileId(0)).file
         {
             let (ledger, _) = crate::syntax::lower_all(&[(path.to_owned(), file)]);
@@ -4690,5 +4842,59 @@ mod tests {
              workspace recompute them, {instruction}. (A fixture added or edited moves \
              this output too; the bump is then harmless and still required.)"
         );
+    }
+
+    /// One long-lived `cat-file --batch` answers every read exactly as `file_at` does:
+    /// blobs far larger than a pipe, CRLF and non-ASCII text, an empty file, a deleted
+    /// path, a directory, a path that never existed and a commit git does not have, asked
+    /// in an interleaved order and twice over. On a thread with a deadline, so a protocol
+    /// slip that deadlocks fails the test instead of hanging it.
+    #[test]
+    fn a_version_reader_reads_as_file_at_does() {
+        let scratch = Scratch::new("version-reader");
+        let big: String = (0..120_000).map(|n| format!("line {n}\n")).collect();
+        scratch.write("big.txt", &big);
+        scratch.write("dir/crlf.txt", "one\r\ntwo\r\n");
+        scratch.write("dir/utf8.txt", "caf\u{e9} \u{2014}\n");
+        scratch.write("empty.txt", "");
+        scratch.commit("one");
+        scratch.write("big.txt", &format!("{big}tail\n"));
+        std::fs::remove_file(scratch.0.join("empty.txt")).expect("remove");
+        scratch.commit("two");
+        let root = scratch.0.clone();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let repository = Repository::open(&root).expect("opens");
+            let mut commits = repository.commits_touching("big.txt").expect("history");
+            commits.push(Commit::new("0123456789abcdef0123456789abcdef01234567").expect("id"));
+            let paths = [
+                "big.txt",
+                "dir/crlf.txt",
+                "dir/utf8.txt",
+                "empty.txt",
+                "dir",
+                "never/there.txt",
+            ];
+            let mut reader = VersionReader::new(&repository);
+            for _ in 0..2 {
+                for path in paths {
+                    for commit in &commits {
+                        let read = reader.file_at(commit, path).expect("reader");
+                        let fresh = Repository::open(&root).expect("opens");
+                        let reference = fresh.file_at(commit, path).expect("file_at");
+                        assert_eq!(read, reference, "{path} at {commit}");
+                    }
+                }
+            }
+            assert!(
+                reader.child.is_some() && !reader.broken,
+                "the child answered"
+            );
+            let _ = done.send(());
+        });
+        finished
+            .recv_timeout(std::time::Duration::from_secs(120))
+            .expect("the reader finished: no deadlock");
+        let _ = std::fs::remove_dir_all(&scratch.0);
     }
 }
