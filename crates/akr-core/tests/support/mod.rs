@@ -189,6 +189,12 @@ impl TempRepo {
         self.rev_parse("HEAD")
     }
 
+    /// Runs git in the repository and returns its stdout, for a test that holds an AKR
+    /// answer to the plain git command it stands in for.
+    pub fn git_output(&self, args: &[&str]) -> String {
+        self.git(args)
+    }
+
     fn git(&self, args: &[&str]) -> String {
         self.git_env(args, &[])
     }

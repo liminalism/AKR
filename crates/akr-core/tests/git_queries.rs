@@ -870,6 +870,88 @@ fn primed_commit_counts_equal_the_rev_list_ranges() {
     );
 }
 
+/// The walks that read their commits from stdin print what the command-line form does.
+///
+/// `parents_listing`, `topological_order` and `unreachable_from` pass their commits with
+/// `--stdin`, because hundreds of ids on a Windows command line cost a quarter second and
+/// past about 790 exceed its length limit. Each is held here to the argv form it replaced,
+/// over a history with a merge and an unmerged branch, tips in several orders.
+#[test]
+fn stdin_revision_walks_print_what_the_command_line_form_prints() {
+    let mut repo = TempRepo::new("git-stdin-walks");
+    let root = commit(&repo.commit_file("a.txt", "0\n", "root"));
+    repo.branch("side");
+    let s1 = commit(&repo.commit_file("side.txt", "1\n", "s1"));
+    let s2 = commit(&repo.commit_file("side.txt", "2\n", "s2"));
+    repo.checkout("main");
+    let m1 = commit(&repo.commit_file("a.txt", "1\n", "m1"));
+    let merged = commit(&repo.merge("side"));
+    repo.branch("loose");
+    let loose = commit(&repo.commit_file("loose.txt", "1\n", "loose"));
+    repo.checkout("main");
+    let head = commit(&repo.commit_file("a.txt", "2\n", "head"));
+
+    let orders: [Vec<&Commit>; 3] = [
+        vec![&head, &loose, &s1],
+        vec![&s1, &loose, &head, &merged],
+        vec![&root, &s2, &m1, &loose],
+    ];
+    for tips in &orders {
+        let git = Repository::open(repo.root()).expect("opens");
+        let names: Vec<&str> = tips.iter().map(|c| c.as_str()).collect();
+        let mut argv = vec!["rev-list", "--parents"];
+        argv.extend(&names);
+        assert_eq!(
+            git.parents_listing(&names).expect("stdin walk"),
+            repo.git_output(&argv),
+            "rev-list --parents {names:?}"
+        );
+
+        let owned: Vec<Commit> = tips.iter().map(|c| (*c).clone()).collect();
+        let mut argv = vec!["rev-list", "--topo-order"];
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        argv.extend(&sorted);
+        let expected: Vec<Commit> = repo
+            .git_output(&argv)
+            .lines()
+            .map(commit)
+            .filter(|c| owned.contains(c))
+            .collect();
+        assert_eq!(
+            git.topological_order(&owned).expect("stdin topo"),
+            expected,
+            "topo {names:?}"
+        );
+
+        let mut argv = vec!["rev-list"];
+        argv.extend(&names);
+        argv.extend(["--not", head.as_str()]);
+        let listed = repo.git_output(&argv);
+        let expected: std::collections::BTreeSet<Commit> = owned
+            .iter()
+            .filter(|c| listed.lines().any(|line| line == c.as_str()))
+            .cloned()
+            .collect();
+        assert_eq!(
+            git.unreachable_from(&head, &owned)
+                .expect("stdin exclusion"),
+            expected,
+            "unreachable {names:?}"
+        );
+    }
+
+    // An unknown commit fails the stdin walk as it failed the argv one.
+    let absent = commit("0123456789abcdef0123456789abcdef01234567");
+    let git = Repository::open(repo.root()).expect("opens");
+    assert!(git.parents_listing(&[absent.as_str()]).is_err());
+    assert!(
+        git.topological_order(&[absent.clone(), head.clone()])
+            .is_err()
+    );
+    assert!(git.unreachable_from(&head, &[absent]).is_err());
+}
+
 #[test]
 fn memoised_walks_repeat_their_first_answer() {
     let mut repo = TempRepo::new("git-memo-walks");
