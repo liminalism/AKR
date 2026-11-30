@@ -682,3 +682,57 @@ fn merge_diffs_are_not_cached_under_replace_refs() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A cold cache asks git about every commit of a long history at once, split across
+/// several `log --no-walk` processes. The touches equal the range walk's, over the whole
+/// history and partial ranges, and the entry is the bytes the same commits produce when
+/// they are fetched a few at a time.
+#[test]
+fn touches_fetched_in_parallel_chunks_equal_the_range_walk() {
+    let mut repo = TempRepo::new("build-cache-long-touches");
+    repo.commit_file("seed.txt", "0\n", "seed");
+    repo.commit_many("a.txt", 240);
+    repo.branch("side");
+    repo.commit_many("side.txt", 70);
+    repo.checkout("main");
+    repo.commit_many("a.txt", 3);
+    repo.merge("side");
+    repo.commit_many("a.txt", 90);
+    let plain = Repository::open(repo.root()).expect("opens");
+    let head = plain.head().expect("head");
+    let history = plain.commits_in(None, &head).expect("history");
+    assert!(history.len() > 400);
+
+    let cold = cache_dir("long-touches-cold");
+    let cached = |dir: &Path| {
+        Repository::open(repo.root())
+            .expect("opens")
+            .with_fact_cache(FactCache::new(dir))
+    };
+    let froms = [None, Some(history[30].clone()), Some(history[200].clone())];
+    for from in &froms {
+        assert_eq!(
+            cached(&cold)
+                .touches_in(from.as_ref(), &head)
+                .expect("cached"),
+            plain.touches_in(from.as_ref(), &head).expect("walk"),
+            "from {from:?}"
+        );
+    }
+    let cold_entries = entries(&cold);
+
+    // The same history learnt a few commits at a time, each fetch one process.
+    let gradual = cache_dir("long-touches-gradual");
+    for back in (0..history.len()).step_by(40) {
+        cached(&gradual)
+            .touches_in(Some(&history[back]), &head)
+            .expect("partial");
+    }
+    cached(&gradual).touches_in(None, &head).expect("whole");
+    assert_eq!(
+        entries(&gradual).get("touches"),
+        cold_entries.get("touches")
+    );
+    let _ = std::fs::remove_dir_all(&cold);
+    let _ = std::fs::remove_dir_all(&gradual);
+}

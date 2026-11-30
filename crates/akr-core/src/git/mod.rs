@@ -1512,20 +1512,30 @@ impl Repository {
             .unwrap_or_default();
         let unseen: Vec<&String> = commits.iter().filter(|c| !known.contains_key(*c)).collect();
         if !unseen.is_empty() {
-            let input: String = unseen.iter().map(|commit| format!("{commit}\n")).collect();
-            let text = self.run_with_stdin(
-                &[
-                    "log",
-                    "--no-walk=unsorted",
-                    "--stdin",
-                    "--name-status",
-                    "-M",
-                    "-m",
-                    "--format=commit %H",
-                ],
-                &input,
-            )?;
-            let mut fetched = Self::parse_touches(&text);
+            // What one commit touched does not depend on which other commits share its
+            // process, so a long list — every commit of a cold cache, 800 on SYS and two
+            // seconds in one process — is split across a few side by side.
+            let per_process = unseen.len().div_ceil(FETCH_WORKERS).max(TOUCHES_CHUNK_MIN);
+            let chunks: Vec<&[&String]> = unseen.chunks(per_process).collect();
+            let texts = parallel_map(&chunks, FETCH_WORKERS, |chunk| {
+                let input: String = chunk.iter().map(|commit| format!("{commit}\n")).collect();
+                self.run_with_stdin(
+                    &[
+                        "log",
+                        "--no-walk=unsorted",
+                        "--stdin",
+                        "--name-status",
+                        "-M",
+                        "-m",
+                        "--format=commit %H",
+                    ],
+                    &input,
+                )
+            });
+            let mut fetched = BTreeMap::new();
+            for text in texts {
+                fetched.extend(Self::parse_touches(&text?));
+            }
             // A commit that touched nothing still prints its header; one that somehow did
             // not is recorded as touching nothing rather than asked about forever.
             for commit in unseen {
@@ -3552,25 +3562,233 @@ pub fn last_changes_cached(
     // about them together.
     repository.prime_commits_touching_dag(by_file.keys().map(String::as_str));
 
+    let paths: Vec<&str> = by_file.keys().map(String::as_str).collect();
+    let mut timelines = timelines_of(repository, &paths, cache);
     let mut out = BTreeMap::new();
     for (path, keys) in by_file {
-        if let Some(timeline) = timeline_of(repository, &path, cache)? {
+        let timeline = timelines.remove(&path).unwrap_or(Ok(None))?;
+        if let Some(timeline) = timeline {
             out.extend(timeline.answers(&keys));
         }
     }
     Ok(out)
 }
 
-/// One ledger file's [`Timeline`], from the fact cache when its history still holds, or
-/// `None` when no commit has touched the file.
-fn timeline_of(
+/// Each ledger file's [`Timeline`], from the fact cache when its history still holds; `None`
+/// for a file no commit has touched. Answers by path, each the one building that file's
+/// timeline on its own gives.
+///
+/// A cold build reads every historical version of every ledger file — 540 MB on SYS — and
+/// parsing, formatting and hashing those one after another was most of a 28 s first
+/// command. Versions are independent of each other and files of each other, so the work
+/// runs in two rounds on [`parallel_map`]'s one bounded pool, never a pool inside a pool:
+/// first each file's missing versions are fetched, one `cat-file --batch` per file, then
+/// every fetched version is parsed. Each timeline is then built from its versions' maps in
+/// history order, exactly as the sequential build did, so the entries are the same bytes.
+///
+/// A failure for one file is that file's answer, so a caller that walks the files in
+/// order meets the same first error it did when each file was done in turn.
+fn timelines_of(
+    repository: &Repository,
+    paths: &[&str],
+    cache: &crate::cache::FactCache,
+) -> BTreeMap<String, Result<Option<Timeline>, GitError>> {
+    timelines_with(repository, paths, cache, Pool::machine())
+}
+
+/// How many threads each round of [`timelines_of`] may use.
+#[derive(Debug, Clone, Copy)]
+struct Pool {
+    /// `cat-file --batch` processes at once.
+    fetch: usize,
+    /// Versions parsed at once.
+    parse: usize,
+}
+
+impl Pool {
+    /// What this machine runs well.
+    fn machine() -> Self {
+        Self {
+            fetch: FETCH_WORKERS,
+            parse: parse_workers(),
+        }
+    }
+}
+
+/// [`timelines_of`] on a given [`Pool`]; with one thread each, the sequential build.
+fn timelines_with(
+    repository: &Repository,
+    paths: &[&str],
+    cache: &crate::cache::FactCache,
+    pool: Pool,
+) -> BTreeMap<String, Result<Option<Timeline>, GitError>> {
+    let mut out = BTreeMap::new();
+    let mut plans: Vec<TimelinePlan> = Vec::new();
+    for path in paths {
+        match plan_timeline(repository, path, cache) {
+            Ok(PlannedTimeline::Done(timeline)) => {
+                out.insert((*path).to_owned(), Ok(timeline));
+            }
+            Ok(PlannedTimeline::Build(plan)) => plans.push(plan),
+            Err(error) => {
+                out.insert((*path).to_owned(), Err(error));
+            }
+        }
+    }
+    if plans.is_empty() {
+        return out;
+    }
+    let fetched = parallel_map(&plans, pool.fetch, |plan| {
+        repository.file_versions(&plan.wanted, &plan.path)
+    });
+    // Every version to parse, largest first so that no thread is left with the biggest
+    // file at the end; the maps go back to their file and position afterwards.
+    let mut jobs: Vec<(usize, usize, Option<&Option<String>>)> = Vec::new();
+    for (at, (plan, versions)) in plans.iter().zip(&fetched).enumerate() {
+        let Ok(versions) = versions else { continue };
+        for (position, commit) in plan.wanted.iter().enumerate() {
+            jobs.push((at, position, versions.get(commit)));
+        }
+    }
+    let size =
+        |text: &Option<&Option<String>>| text.and_then(Option::as_ref).map_or(0, String::len);
+    jobs.sort_by_key(|(at, position, text)| (std::cmp::Reverse(size(text)), *at, *position));
+    let parsed = parallel_map(&jobs, pool.parse, |(_, _, text)| version_maps(*text));
+    let mut maps: Vec<Vec<BTreeMap<String, KeyMap>>> = plans
+        .iter()
+        .map(|plan| vec![BTreeMap::new(); plan.wanted.len()])
+        .collect();
+    for ((at, position, _), map) in jobs.iter().zip(parsed) {
+        maps[*at][*position] = map;
+    }
+    for ((plan, versions), maps) in plans.into_iter().zip(fetched).zip(maps) {
+        let path = plan.path.clone();
+        let built = versions.map(|_| Some(plan.finish(&maps, cache)));
+        out.insert(path, built);
+    }
+    out
+}
+
+/// How many git processes a cold build runs at once: `cat-file --batch` per file, or
+/// `log --no-walk` over a share of the commits.
+const FETCH_WORKERS: usize = 8;
+
+/// The fewest commits worth a `log --no-walk` process of their own; below this a warm
+/// cache's handful of new commits stays one process.
+const TOUCHES_CHUNK_MIN: usize = 64;
+
+/// How many threads parse historical versions at once: the machine's parallelism, capped
+/// so that a very wide machine does not hold more versions in flight than it gains from.
+fn parse_workers() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, std::num::NonZeroUsize::get)
+        .min(16)
+}
+
+/// `f` over every item on at most `workers` scoped threads, results in item order.
+///
+/// The one pool the cold build uses. Threads claim items through a shared index, so a slow
+/// item holds up only its own thread; each keeps its results with their positions, and
+/// they are put back in order at the end, so the result is what `items.iter().map(f)`
+/// gives. With one worker or one item it is exactly that, on the calling thread.
+fn parallel_map<T: Sync, R: Send>(
+    items: &[T],
+    workers: usize,
+    f: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    let workers = workers.min(items.len());
+    if workers <= 1 {
+        return items.iter().map(&f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut placed: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| scope.spawn(|| claim_until_done(items, &next, &f)))
+            .collect();
+        handles
+            .into_iter()
+            // A worker that panicked takes its results with it; carry the panic on rather
+            // than return an answer with holes in it.
+            .flat_map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    });
+    placed.sort_by_key(|(at, _)| *at);
+    placed.into_iter().map(|(_, result)| result).collect()
+}
+
+/// One [`parallel_map`] worker: claims the next unclaimed item until none is left, and
+/// keeps each result with the item's position.
+fn claim_until_done<T, R>(
+    items: &[T],
+    next: &std::sync::atomic::AtomicUsize,
+    f: impl Fn(&T) -> R,
+) -> Vec<(usize, R)> {
+    let mut done = Vec::new();
+    loop {
+        let at = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some(item) = items.get(at) else {
+            return done;
+        };
+        done.push((at, f(item)));
+    }
+}
+
+/// What [`plan_timeline`] found for one file.
+enum PlannedTimeline {
+    /// Answered without reading any version: no history, or a cache entry that still holds.
+    Done(Option<Timeline>),
+    /// Versions to read and parse first.
+    Build(TimelinePlan),
+}
+
+/// A timeline still to be built: the file's history, and which of its versions to parse.
+struct TimelinePlan {
+    path: String,
+    /// The fact-cache entry it is kept in.
+    name: String,
+    commits: Vec<Commit>,
+    parents: Vec<Vec<usize>>,
+    /// The cached timeline the new versions extend, or `None` for a full build.
+    base: Option<Timeline>,
+    /// The versions to parse, newest first: those `base` lacks, or the whole history.
+    wanted: Vec<Commit>,
+}
+
+impl TimelinePlan {
+    /// The timeline, from the maps of `wanted` in order, written back to the cache.
+    fn finish(
+        self,
+        maps: &[BTreeMap<String, KeyMap>],
+        cache: &crate::cache::FactCache,
+    ) -> Timeline {
+        let timeline = match self.base {
+            Some(base) => base.extended(&self.path, self.commits, self.parents, maps),
+            None => Timeline::build(&self.path, self.commits, self.parents, maps),
+        };
+        cache.write(&self.name, &timeline.render());
+        timeline
+    }
+}
+
+/// Whether one file's timeline is answered by the fact cache, extends a cached one, or
+/// must be built from its whole history.
+///
+/// The memo is the `history-dag-<path hash>` entry; its key is the file's touching-commit
+/// DAG as `log --parents --full-history` reports it at this `HEAD`. It hits when that DAG
+/// is the cached one, extends when the cached one is its older end with the same links,
+/// and misses on anything else — a rewritten history, another format, a damaged entry.
+fn plan_timeline(
     repository: &Repository,
     path: &str,
     cache: &crate::cache::FactCache,
-) -> Result<Option<Timeline>, GitError> {
+) -> Result<PlannedTimeline, GitError> {
     let (commits, parents) = index_dag(repository.commits_touching_dag(path)?);
     if commits.is_empty() {
-        return Ok(None);
+        return Ok(PlannedTimeline::Done(None));
     }
     let name = format!(
         "history-dag-{}",
@@ -3579,31 +3797,24 @@ fn timeline_of(
     let cached = cache
         .read(&name)
         .and_then(|text| Timeline::parse(&text, path));
-    let timeline = match cached {
-        Some(timeline) if timeline.commits == commits && timeline.parents == parents => timeline,
+    let (base, wanted) = match cached {
+        Some(timeline) if timeline.commits == commits && timeline.parents == parents => {
+            return Ok(PlannedTimeline::Done(Some(timeline)));
+        }
         Some(timeline) if timeline.is_suffix_of(&commits, &parents) => {
-            let added = &commits[..commits.len() - timeline.commits.len()];
-            let versions = repository.file_versions(added, path)?;
-            let maps = added
-                .iter()
-                .map(|commit| version_maps(versions.get(commit)))
-                .collect::<Vec<_>>();
-            let timeline = timeline.extended(path, commits, parents, &maps);
-            cache.write(&name, &timeline.render());
-            timeline
+            let added = commits[..commits.len() - timeline.commits.len()].to_vec();
+            (Some(timeline), added)
         }
-        _ => {
-            let versions = repository.file_versions(&commits, path)?;
-            let maps = commits
-                .iter()
-                .map(|commit| version_maps(versions.get(commit)))
-                .collect::<Vec<_>>();
-            let timeline = Timeline::build(path, commits, parents, &maps);
-            cache.write(&name, &timeline.render());
-            timeline
-        }
+        _ => (None, commits.clone()),
     };
-    Ok(Some(timeline))
+    Ok(PlannedTimeline::Build(TimelinePlan {
+        path: path.to_owned(),
+        name,
+        commits,
+        parents,
+        base,
+        wanted,
+    }))
 }
 
 /// `last_change` as the working tree defines each record, rather than as `HEAD` does
@@ -3643,9 +3854,11 @@ pub fn definition_facts_cached(
 ) -> Result<DefinitionFacts, GitError> {
     let by_file = keys_by_file(ledger);
     repository.prime_commits_touching_dag(by_file.keys().map(String::as_str));
+    let paths: Vec<&str> = by_file.keys().map(String::as_str).collect();
+    let mut timelines = timelines_of(repository, &paths, cache);
     let mut out = DefinitionFacts::default();
     for (path, keys) in by_file {
-        let timeline = timeline_of(repository, &path, cache)?;
+        let timeline = timelines.remove(&path).unwrap_or(Ok(None))?;
         let Some(text) = working.get(&path) else {
             if let Some(timeline) = &timeline {
                 out.last_change.extend(timeline.answers(&keys));
@@ -4175,4 +4388,146 @@ fn definition_at_or_below(
             .get(&crate::model::RevisionId::new(id.key.clone(), revision))
             .cloned()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scratch repository with a deterministic identity, driven through [`command`].
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("akr-git-unit-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(&root).expect("scratch dir");
+            let scratch = Self(root);
+            scratch.git(&["init", "--quiet", "--initial-branch=main"]);
+            scratch
+        }
+
+        fn git(&self, args: &[&str]) {
+            let output = command()
+                .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"])
+                .args(args)
+                .current_dir(&self.0)
+                .env("GIT_AUTHOR_DATE", "2026-01-01T12:00:00+00:00")
+                .env("GIT_COMMITTER_DATE", "2026-01-01T12:00:00+00:00")
+                .output()
+                .expect("git runs");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let full = self.0.join(path);
+            std::fs::create_dir_all(full.parent().expect("parent")).expect("dirs");
+            std::fs::write(full, text).expect("write");
+        }
+
+        fn commit(&self, message: &str) {
+            self.git(&["add", "-A"]);
+            self.git(&["commit", "--quiet", "--allow-empty", "-m", message]);
+        }
+    }
+
+    /// A ledger file holding records `0..count`, record `changed` redefined at `step`.
+    fn ledger_text(count: usize, changed: usize, step: usize) -> String {
+        let mut out = String::from("akr 0.1\nproject fixtures\n");
+        for at in 0..count {
+            let intent = if at == changed {
+                format!("Redefined at {step}.")
+            } else {
+                format!("Intent {at}.")
+            };
+            out.push_str(&format!(
+                "\nrecord fx.work.r{at}/1 : work {{\n    title \"r{at}\"\n    state proposed\n    intent \"\"\"\n        {intent}\n        \"\"\"\n}}\n"
+            ));
+        }
+        out
+    }
+
+    /// Every entry under a cache directory, by name.
+    fn entries(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+        std::fs::read_dir(dir.join("cache").join("facts"))
+            .expect("entries")
+            .filter_map(Result::ok)
+            .map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                (name, std::fs::read(entry.path()).expect("entry"))
+            })
+            .collect()
+    }
+
+    /// The parallel cold build writes the bytes the sequential build writes, and answers
+    /// the same, for a full build and for one that extends cached timelines.
+    #[test]
+    fn a_parallel_timeline_build_writes_the_sequential_bytes() {
+        let scratch = Scratch::new("parallel-timelines");
+        let paths = [
+            ".akr/records/a.akr",
+            ".akr/records/b.akr",
+            ".akr/records/c.akr",
+        ];
+        let mut step = 0;
+        let mut advance = |scratch: &Scratch, commits: usize| {
+            for _ in 0..commits {
+                step += 1;
+                for (index, path) in paths.iter().enumerate() {
+                    if (step + index) % 3 == 0 {
+                        continue;
+                    }
+                    let text = if step == 7 && index == 1 {
+                        "akr 0.1\nproject fixtures\n\nrecord {{{\n".to_owned()
+                    } else {
+                        ledger_text(2 + step / 3 + index, step % 5, step)
+                    };
+                    scratch.write(path, &text);
+                }
+                scratch.commit(&format!("step {step}"));
+            }
+        };
+        advance(&scratch, 18);
+        let serial_dir = scratch.0.join("serial-cache");
+        let parallel_dir = scratch.0.join("parallel-cache");
+        let one = Pool { fetch: 1, parse: 1 };
+        let many = Pool { fetch: 4, parse: 6 };
+        for round in 0..2 {
+            let build = |dir: &Path, pool: Pool| {
+                let repository = Repository::open(&scratch.0).expect("opens");
+                repository.prime_commits_touching_dag(paths);
+                let cache = crate::cache::FactCache::new(dir);
+                timelines_with(&repository, &paths, &cache, pool)
+            };
+            let serial = build(&serial_dir, one);
+            let parallel = build(&parallel_dir, many);
+            assert_eq!(parallel, serial, "round {round}");
+            assert!(serial.values().all(|t| matches!(t, Ok(Some(_)))));
+            assert_eq!(
+                entries(&parallel_dir),
+                entries(&serial_dir),
+                "round {round}"
+            );
+            // The second round extends what the first one cached.
+            advance(&scratch, 5);
+        }
+        let _ = std::fs::remove_dir_all(&scratch.0);
+    }
+
+    /// `parallel_map` returns what the sequential map returns, in item order.
+    #[test]
+    fn parallel_map_keeps_item_order() {
+        let items: Vec<usize> = (0..1000).rev().collect();
+        let square = |n: &usize| n * n;
+        let expected: Vec<usize> = items.iter().map(square).collect();
+        for workers in [0, 1, 2, 7, 64] {
+            assert_eq!(parallel_map(&items, workers, square), expected, "{workers}");
+        }
+    }
 }

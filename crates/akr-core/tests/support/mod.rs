@@ -189,6 +189,54 @@ impl TempRepo {
         self.rev_parse("HEAD")
     }
 
+    /// Appends `count` commits to the current branch in one `git fast-import`, each
+    /// rewriting `path` and every fifth also renaming a second file back and forth, and
+    /// checks the result out. For a test that needs a long history: one process instead
+    /// of three per commit.
+    pub fn commit_many(&mut self, path: &str, count: usize) {
+        use std::io::Write as _;
+        let branch = self.git(&["symbolic-ref", "HEAD"]).trim().to_owned();
+        let parent = self.rev_parse("HEAD");
+        let mut stream = String::new();
+        for at in 0..count {
+            self.clock += 1;
+            let stamp = 1_767_268_800 + u64::from(self.clock) * 60;
+            let body = format!("{path} at {at}\n");
+            let message = format!("bulk {at}\n");
+            stream.push_str(&format!(
+                "commit {branch}\ncommitter T <t@example.com> {stamp} +0000\ndata {}\n{message}",
+                message.len()
+            ));
+            if at == 0 {
+                stream.push_str(&format!("from {parent}\n"));
+                stream.push_str("M 100644 inline bulk-a.txt\ndata 5\nbulk\n\n");
+            }
+            stream.push_str(&format!(
+                "M 100644 inline {path}\ndata {}\n{body}\n",
+                body.len()
+            ));
+            match at % 10 {
+                4 => stream.push_str("R bulk-a.txt bulk-b.txt\n"),
+                9 => stream.push_str("R bulk-b.txt bulk-a.txt\n"),
+                _ => {}
+            }
+        }
+        let mut child = Command::new(git_program())
+            .args(["fast-import", "--quiet", "--force"])
+            .current_dir(&self.root)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("fast-import runs");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(stream.as_bytes())
+            .expect("stream written");
+        assert!(child.wait().expect("fast-import ends").success());
+        self.git(&["reset", "--quiet", "--hard", "HEAD"]);
+    }
+
     /// Runs git in the repository and returns its stdout, for a test that holds an AKR
     /// answer to the plain git command it stands in for.
     pub fn git_output(&self, args: &[&str]) -> String {
