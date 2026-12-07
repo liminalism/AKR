@@ -13,7 +13,7 @@ What should not be trusted without re-checking: records the build flagged `stale
 
 `verified` · `@akr.observation.tfidf-does-not-beat-bm25-on-real-queries/1` · observation · **stale** · [On 98 real agent queries, DustRAG TF-IDF ranks ledger records worse than AKR's BM25, and fusing them adds nothing](CURRENT-STATE.md#on-98-real-agent-queries-dustrag-tf-idf-ranks-ledger-records-worse-than-akrs-bm25-and-fusing-them-adds-nothing)
 
-**Cause** — `watches "crates/akr-core/src/store/search.rs"` was matched by `0e501d4c`, which touched `crates/akr-core/src/store/search.rs`.
+**Cause** — `watches "crates/akr-core/src/store/search.rs"` was matched by `14cfca0e`, which touched `crates/akr-core/src/store/search.rs`.
 
 ### On SYS, the first search after a ledger write takes 26–44 s; half of it is 403 merge-base --is-ancestor spawns
 
@@ -39,7 +39,7 @@ What should not be trusted without re-checking: records the build flagged `stale
 
 `proposed` · `@akr.decision.no-unified-mcp-with-dustrag-or-exprim/1` · decision · **depth 1** · [AKR, DustRAG and exprim stay separate MCPs; no gateway or unified server](DECISION-HISTORY.md#revision-1--akr-dustrag-and-exprim-stay-separate-mcps-no-gateway-or-unified-server)
 
-**Via** `supported_by` → `@akr.observation.tfidf-does-not-beat-bm25-on-real-queries/1` (stale: `watches "crates/akr-core/src/store/search.rs"` was matched by `0e501d4c`, which touched `crates/akr-core/src/store/search.rs`.)
+**Via** `supported_by` → `@akr.observation.tfidf-does-not-beat-bm25-on-real-queries/1` (stale: `watches "crates/akr-core/src/store/search.rs"` was matched by `14cfca0e`, which touched `crates/akr-core/src/store/search.rs`.)
 
 ### Record full-text search gets its own cache, rebuilt from the parsed ledger alone
 
