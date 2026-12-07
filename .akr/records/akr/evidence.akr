@@ -724,6 +724,18 @@ record akr.evidence.fmt-clean/1 : evidence {
     author "GitHub Uploader"
 }
 
+record akr.evidence.gui-ci-46023046678/1 : evidence {
+    title "Windows and Linux GUI CI pass"
+    state verified
+    result pass
+    method observation
+    observed_at git:11dfe04f773d820de30af595a008e0a75f0e2ff6
+    summary """
+        Observed GitHub Actions AKR GUI run 46023046678 at 11dfe04f773d820de30af595a008e0a75f0e2ff6: workflow success, with both ubuntu-latest and windows-latest native review workbench jobs successful.
+        """
+    author "dk"
+}
+
 record akr.evidence.gui-suite-after-help-and-version-fixes/1 : evidence {
     title "8 tests passed across the crate's targets with no failures, run from Git Bash on Windows 11 so that sh was on PATH for the transcript harness."
     state verified
@@ -1328,6 +1340,18 @@ record akr.evidence.private-secret-workspace-baseline/1 : evidence {
     summary """
         Initial 0.6.5 workspace run before final edge-case refinements: 905 passed, 6 failed, 1 ignored. The six match the prior mcp-workspace-per-call-suite evidence: removing_one_untracked_declaration_preserves_the_rest_of_the_configuration, every_transcript_is_reproduced_by_the_binary, cached_last_changes_match_the_reference_walk_across_a_rough_history, two GUI path-opening tests and knowledge_impact_and_akr_impact_agree_in_both_modes. The stale transcript expectations were then refreshed and all nine transcript tests passed; five unrelated existing failures remain. Final privacy/interfaces/rendering/resolution/write-path runs are recorded separately.
         Capture ".agent/scratch/private-secrets-workspace-tests.log": 79401 bytes; sha256:f296c449c2eb1826efbe6c4961bc5bd5c4423d52f701c3b573aff9d1de05ca5e (identity only; raw capture is not a retained artifact).
+        """
+    author "dk"
+}
+
+record akr.evidence.reconcile-scratch-guidance/1 : evidence {
+    title "Scratch guidance names the persistent directory"
+    state verified
+    result pass
+    method manual
+    observed_at git:3d6e3e409efa399f9d057017e3ae42baf505409f
+    summary """
+        Inspected scripts/agent-section.md lines 67-69: it names .agent/scratch as gitignored and never auto-deleted, and tells agents to prune, keep with a reason, list, and use check --scratch-clean.
         """
     author "dk"
 }

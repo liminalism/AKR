@@ -778,7 +778,7 @@ record akr.work.dag-merge-and-0-8-release/1 : work {
 
 record akr.work.default-check-does-not-validate-the-views/1 : work {
     title "The default check does not validate the artifact the whole ledger exists to produce"
-    state proposed
+    state completed
     scope [
         path "crates/akr-cli/src/**",
         path "crates/akr-core/src/**",
@@ -842,6 +842,9 @@ record akr.work.default-check-does-not-validate-the-views/1 : work {
         Whichever is taken, `akr check`'s summary line should say when it last saw the views agree,
         rather than being silent about a thing it did not look at.
         """
+    trace [
+        "Verified plain check now compares generated views, reports missing or stale projections, and downgrades only tool-version drift to a warning; targeted view tests pass."
+    ]
 }
 
 record akr.work.desktop-review-gui/1 : work {
@@ -1287,7 +1290,7 @@ record akr.work.handoff-packet-fingerprint-and-result-inheritance/1 : work {
 
 record akr.work.import-drafts-land-as-live-work/1 : work {
     title "akr import writes 125 live work items and never mentions akr ingest"
-    state proposed
+    state completed
     scope [
         path "crates/akr-cli/src/import.rs",
         path "crates/akr-core/src/import/**",
@@ -1381,6 +1384,9 @@ record akr.work.import-drafts-land-as-live-work/1 : work {
         The general lesson is worth more than the fix: a state machine that edits in place cannot be
         asked "has anyone touched this?", and a predicate that assumes it can will be confidently wrong.
         """
+    trace [
+        "Verified ACTIVE-WORK derives undispositioned import drafts from the D-022 tracking checks and hides only those drafts; the targeted regression test passes."
+    ]
 }
 
 record akr.work.in-process-read-cost/1 : work {
@@ -3022,13 +3028,16 @@ record akr.work.propose-dry-run-introspection/1 : work {
 
 record akr.work.propose-time-zero-match-scope-warning/1 : work {
     title "Warn at propose time when a scope term matches nothing"
-    state proposed
+    state completed
     intent """
         Warn at propose time when a path scope term matches zero worktree paths. Such a
         proposal currently succeeds silently and surfaces later as AKR-G023 or a confusing
         miss; naming the dead term at authoring time catches a typo, a copied path prefix,
         or a moved path where it is cheapest to fix. From the 2026-10-06 collated triage.
         """
+    trace [
+        "Verified propose and revise now emit AKR-G027 notes for watches matching no HEAD path, so dead scope terms surface at authoring time."
+    ]
     derived_from [ @akr.papercut.collated-18-papercuts-from-evidence-intake ]
 }
 
@@ -3480,7 +3489,7 @@ record akr.work.runtime-hardening/1 : work {
 
 record akr.work.scratch-lifecycle/1 : work {
     title "Give the agent scratch directory a lifecycle"
-    state proposed
+    state completed
     intent """
         Give `.agent/scratch/` a lifecycle, so the one disposable directory nothing empties
         on its own stops growing until a person clears it by hand.
@@ -3492,6 +3501,9 @@ record akr.work.scratch-lifecycle/1 : work {
         tidy up at the end of a session without being able to delete what the next session
         was told to expect. See D-036.
         """
+    trace [
+        "Verified the lifecycle in the current CLI and core: prune protects KEEP entries, check reports scratch as a fact, and the opt-in gate fails only when asked."
+    ]
     acceptance {
         check gate-is-opt-in {
             statement """
@@ -3499,24 +3511,28 @@ record akr.work.scratch-lifecycle/1 : work {
                 exits 0.
                 """
             method command
+            passed_at git:3d6e3e409efa399f9d057017e3ae42baf505409f
         }
         check guidance-names-the-directory {
             statement """
                 scripts/agent-section.md tells agents scratch persists and is theirs to clear.
                 """
             method manual
+            verified_by [ @akr.evidence.reconcile-scratch-guidance/1 ]
         }
         check keep-survives-prune {
             statement """
                 An entry named in KEEP survives `akr scratch prune --older-than 0`.
                 """
             method command
+            passed_at git:3d6e3e409efa399f9d057017e3ae42baf505409f
         }
         check reports-as-a-build-fact {
             statement """
                 `akr check` prints the scratch total and never fails on it by itself.
                 """
             method command
+            passed_at git:3d6e3e409efa399f9d057017e3ae42baf505409f
         }
     }
     author "GitHub Uploader"
@@ -3784,7 +3800,7 @@ record akr.work.sister-papercut-fixes/1 : work {
 
 record akr.work.sources-merge-or-refuse/1 : work {
     title "Merge explicit sources against retained identity or refuse"
-    state proposed
+    state completed
     intent """
         Merge explicit sources against retained-fragment identity, or refuse the write.
         Partial re-supply of a sources block drops role, use, and excerpt_hash on the MCP
@@ -3792,6 +3808,9 @@ record akr.work.sources-merge-or-refuse/1 : work {
         Merge against what the library retains, or refuse rather than corrupt. From the
         2026-10-06 collated triage.
         """
+    trace [
+        "Verified revise carries source citations forward unless explicitly replaced, preserving role, use, located bytes, and excerpt hashes on the MCP write path."
+    ]
     derived_from [ @akr.papercut.collated-35-papercuts-from-kitchen-concept-lege ]
 }
 
@@ -4265,17 +4284,21 @@ record akr.work.what-an-unversioned-relation-means/2 : work {
 
 record akr.work.windows-linux-certification/1 : work {
     title "Certify Windows and Linux GUI builds"
-    state proposed
+    state completed
     scope [ path ".github/**", path "crates/akr-gui/**" ]
     intent """
         Provide CI build and deterministic software-presenter test coverage for the native AKR GUI on Windows and Linux.
         """
+    trace [
+        "Verified native GUI unit tests pass locally on Windows and GitHub Actions run 46023046678 passed both Windows and Linux review-workbench jobs."
+    ]
     acceptance {
         check platform-ci {
             statement """
                 Windows and Linux CI build, tests, and smoke checks pass for akr-gui.
                 """
             method observation
+            verified_by [ @akr.evidence.gui-ci-46023046678/1 ]
         }
     }
     part_of [ @akr.milestone.human-record-review/1 ]

@@ -2,10 +2,10 @@ akr-lock 0.1
 project akr
 
 build {
-    tool "akr 0.8.1"
+    tool "akr 0.8.2"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:b0c5b993255e3626e2c33f880e39af799068e2271c53458fbcf6d53d01582d35"
+    source_graph "sha256:fab6864afcc46eb979bf0371c679a01230b45529e2a0d906945825bb0d00173c"
 }
 
 source ".akr/project.akr" {
@@ -24,8 +24,8 @@ source ".akr/records/akr/decisions.akr" {
 }
 
 source ".akr/records/akr/evidence.akr" {
-    hash "sha256:5ae58497e79af7b63865fed40da5f86435df1a2230a72f0c11b1fe038222ec97"
-    records 96
+    hash "sha256:fedf9c0076045ee4dec377a5b4f7b8834dcdf302e077b14fbff15eec50e4fbfd"
+    records 98
 }
 
 source ".akr/records/akr/milestones.akr" {
@@ -39,8 +39,8 @@ source ".akr/records/akr/observations.akr" {
 }
 
 source ".akr/records/akr/papercuts.akr" {
-    hash "sha256:6a9777ab240b789dd68654f669a40cefb9b6220e10106d2d389bc423999c8430"
-    records 140
+    hash "sha256:bc2ddec4b2057fe9da125f1e5b20e49b83c0175e50745020ef2f277d5f05579f"
+    records 145
 }
 
 source ".akr/records/akr/requirements.akr" {
@@ -49,7 +49,7 @@ source ".akr/records/akr/requirements.akr" {
 }
 
 source ".akr/records/akr/work.akr" {
-    hash "sha256:0a2ad7da163774c93e858b74dbf99e04a86df8fccacd00f2762e7d1b2fc7fcd8"
+    hash "sha256:8f2b013496247e2e22d2420057d822104a2ca8103c205770e2d2f3c103c5752c"
     records 90
 }
 
@@ -929,6 +929,11 @@ seal @akr.evidence.fmt-clean/1 {
     hash "sha256:d50b14e471eaad51531288be9279dcd1dd1dc305d31f4c5b6f796f2e7e8dd735"
 }
 
+seal @akr.evidence.gui-ci-46023046678/1 {
+    state verified
+    hash "sha256:220bb768472ebc922133ad5d3df9db8e070885b3ebdf96f41cf5b19a3d65237b"
+}
+
 seal @akr.evidence.gui-suite-after-help-and-version-fixes/1 {
     state verified
     hash "sha256:8733abf1fd0d68419096ac256c7d97f1c8fb6c0e5c74a2140db4b1fc81e7340e"
@@ -1152,6 +1157,11 @@ seal @akr.evidence.private-secret-release-checks/1 {
 seal @akr.evidence.private-secret-workspace-baseline/1 {
     state verified
     hash "sha256:e578ba5c6d1f99388e47df94dab1b5fcba4a35e55b3cdf275609b82f7e5ce104"
+}
+
+seal @akr.evidence.reconcile-scratch-guidance/1 {
+    state verified
+    hash "sha256:87f5548c20988a80922e9d4fd60880c9bc8656493b784e03faf961d15c5c3ccf"
 }
 
 seal @akr.evidence.relation-fixes-20260908/1 {
@@ -1440,8 +1450,13 @@ seal @akr.papercut.after-an-immediate-akr-check-akr-77-records-88/2 {
 }
 
 seal @akr.papercut.agents-md-and-scripts-agent-section-md-document/1 {
+    state superseded
+    hash "sha256:50868073f1cf5407e5532f6aaef821a8a588434554718386c4ac7be989133256"
+}
+
+seal @akr.papercut.agents-md-and-scripts-agent-section-md-document/2 {
     state verified
-    hash "sha256:3df87ddfadb432777a33efb2c427e9df0b8e93f67a2c618374cd9093a42cd0b0"
+    hash "sha256:4af5889b9e2928b6fe09f5f6d7ca728179675cc0ba94e884fbdefc14fbb67d54"
 }
 
 seal @akr.papercut.agents-md-maps-knowledge-propose-to-akr-propose/1 {
@@ -1475,8 +1490,13 @@ seal @akr.papercut.akr-change-prepare-staged-reports-code-n-files/2 {
 }
 
 seal @akr.papercut.akr-context-rejects-a-collated-papercut-key/1 {
+    state superseded
+    hash "sha256:4d304ae2c2cb8793134768a172424998ce0e556b454e723e7723729ae42c0450"
+}
+
+seal @akr.papercut.akr-context-rejects-a-collated-papercut-key/2 {
     state verified
-    hash "sha256:fd115637dd482a42c12514e4d0c29b5cf3e6a96cfca715640c9783357b258936"
+    hash "sha256:ae33ff31cb2d701f7cc374649248bc9a35864d27655145b7fea72ebec01f4afe"
 }
 
 seal @akr.papercut.akr-git-commit-m-message-accepted-the-flag-but/1 {
@@ -1604,6 +1624,11 @@ seal @akr.papercut.collated-16-papercuts-from-kitchen-concept-lege/2 {
     hash "sha256:d83f085b3cd1a16db245ec5f85d812e967c774c016baa5822c8d04032a20d5b3"
 }
 
+seal @akr.papercut.collated-17-papercuts-from-dustrag-gideon-lege/1 {
+    state verified
+    hash "sha256:c3e0438939b41f98f87add8cf6dd7279b3c7b68fa17f5eb9caed11355c932d2c"
+}
+
 seal @akr.papercut.collated-17-papercuts-from-evidence-intake/1 {
     state superseded
     hash "sha256:4c65a1045c0c4f446475bc1ede8ae5367f3c5ffeb923110ce316467f62fd9ed7"
@@ -1660,8 +1685,13 @@ seal @akr.papercut.collated-19-papercuts-from-evidence-intake/2 {
 }
 
 seal @akr.papercut.collated-19-papercuts-from-kitchen-concept-lege/1 {
+    state superseded
+    hash "sha256:f34307ec84785621879766b1a423f640afcb097c4d2c92ec17e8ef5187d29d5b"
+}
+
+seal @akr.papercut.collated-19-papercuts-from-kitchen-concept-lege/2 {
     state verified
-    hash "sha256:bcedb6637160db63eaa48515666ff896f2f7f2a4de27c5ad56d8a7e5b639e1b1"
+    hash "sha256:6c9e06af82d8d893e909336942b915a3930994774874f5b092c53177b94fb3ee"
 }
 
 seal @akr.papercut.collated-2-papercuts-from-evidence-intake/1 {
@@ -1830,8 +1860,13 @@ seal @akr.papercut.i-tried-assuming-get-supported-a-source/2 {
 }
 
 seal @akr.papercut.in-crates-akr-gui-src-main-rs-two-unit-tests/1 {
+    state superseded
+    hash "sha256:cdec03c41f115a7d5407623c813789a43c1869c04611fb07d339ba2b9e31df6d"
+}
+
+seal @akr.papercut.in-crates-akr-gui-src-main-rs-two-unit-tests/2 {
     state verified
-    hash "sha256:3f65cc216b19946ca7b552d07c0448ababb9e7f5fb65aa674f8c325e84cb8968"
+    hash "sha256:8071d6d9bc18f7684b49da6a37e4a3ef3560f042b14d2070c6dddebbd1ba1fdf"
 }
 
 seal @akr.papercut.investigating-an-agent-report-that-akr/1 {
@@ -2154,6 +2189,11 @@ seal @akr.work.dag-merge-and-0-8-release/1 {
     hash "sha256:e25291753548359474f2b413f9cee712bbc8e879f4b6006e369614e6bf1d7be6"
 }
 
+seal @akr.work.default-check-does-not-validate-the-views/1 {
+    state completed
+    hash "sha256:872a58e5cd5918d09c0dd7b02d92d1af4847cb3dd273a3c6f6b3fd3f9d4f3705"
+}
+
 seal @akr.work.desktop-review-gui/1 {
     state completed
     hash "sha256:b15863b68a74a8ee583b7587682a428099369de66cbf8f8e0b62140175b3b851"
@@ -2197,6 +2237,11 @@ seal @akr.work.handoff-context-transport/1 {
 seal @akr.work.handoff-packet-fingerprint-and-result-inheritance/1 {
     state completed
     hash "sha256:5d5572037fc18119fddf5bdb4d70a32c552a6efb540f0d1125d8cd47f63d49d7"
+}
+
+seal @akr.work.import-drafts-land-as-live-work/1 {
+    state completed
+    hash "sha256:710ea5926d22d8c5a42c35e1c54d05479b6c53a82891f574886c106922c0d510"
 }
 
 seal @akr.work.in-process-read-cost/1 {
@@ -2354,6 +2399,11 @@ seal @akr.work.private-secret-citations/2 {
     hash "sha256:94466764a498937e04468e5f9bc60e449ebfebfea79217bbac9aa07c62c83022"
 }
 
+seal @akr.work.propose-time-zero-match-scope-warning/1 {
+    state completed
+    hash "sha256:009a78fd90f4146d2a4f6923d8094ecdd35a5909846d6dbd91864d4ea876f620"
+}
+
 seal @akr.work.reduce-knowledge-write-latency/1 {
     state completed
     hash "sha256:4a33df9b39fe6dae3a22d4905df24bde87c7075c272021c2eba9131f9783ff06"
@@ -2409,6 +2459,11 @@ seal @akr.work.runtime-hardening/1 {
     hash "sha256:5016dda069011f7ab6a9355d876557ce1ce94ab9df1697a4817af53496b8eb9a"
 }
 
+seal @akr.work.scratch-lifecycle/1 {
+    state completed
+    hash "sha256:e1b0af3a5cdb537b5fbe556fac652b6416f7cc564424047fa7cae1eec33e7a47"
+}
+
 seal @akr.work.sealed-lifecycle-lock-validation/1 {
     state completed
     hash "sha256:030bbe6a095105d3c25391a8d77c94c44855d27cbea8fd9f234c744624ce54fa"
@@ -2432,6 +2487,11 @@ seal @akr.work.session-head-briefing/2 {
 seal @akr.work.sister-papercut-fixes/1 {
     state completed
     hash "sha256:9fdef5c5944920c85e4af0408be5187e42dbbf85cbe566f04211437a86330a72"
+}
+
+seal @akr.work.sources-merge-or-refuse/1 {
+    state completed
+    hash "sha256:5a7f33d64673d8b652d08a6f415fd4bb466f41dd766e7e2aaf0b5eb16e291055"
 }
 
 seal @akr.work.supersede-onto-sealed-successor/1 {
@@ -2477,4 +2537,9 @@ seal @akr.work.what-an-unversioned-relation-means/1 {
 seal @akr.work.what-an-unversioned-relation-means/2 {
     state completed
     hash "sha256:31e34d02b6aa09d98304f64741caab8ca2f17fd8a888c5c25e8986e6779ce62c"
+}
+
+seal @akr.work.windows-linux-certification/1 {
+    state completed
+    hash "sha256:a9fbd3bbb4ffd5cebe91872f213be3901784c73cc6299d62f54aedad109ca51a"
 }

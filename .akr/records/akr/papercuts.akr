@@ -246,12 +246,26 @@ record akr.papercut.after-an-immediate-akr-check-akr-77-records-88/2 : papercut 
 
 record akr.papercut.agents-md-and-scripts-agent-section-md-document/1 : papercut {
     title "AGENTS.md and scripts/agent-section.md document akr start with [--paths…"
+    state superseded
+    statement """
+        AGENTS.md and scripts/agent-section.md document akr start with [--paths glob...], which implies space-separated globs after a single --paths, but the CLI parser rejects positional args after --paths with AKR-C002 and requires repeated --paths or comma separation.
+        """
+    observed_at git:cfb4289a5c92b9e7ee1863195cb503db21c0320d
+    about "akr"
+    author "gemini-4-argon-high"
+    created_at 2026-11-18
+}
+
+record akr.papercut.agents-md-and-scripts-agent-section-md-document/2 : papercut {
+    title "AGENTS.md and scripts/agent-section.md document akr start with [--paths…"
     state verified
     statement """
         AGENTS.md and scripts/agent-section.md document akr start with [--paths glob...], which implies space-separated globs after a single --paths, but the CLI parser rejects positional args after --paths with AKR-C002 and requires repeated --paths or comma separation.
         """
     observed_at git:cfb4289a5c92b9e7ee1863195cb503db21c0320d
     about "akr"
+    closed_at 2026-12-06
+    supersedes [ @akr.papercut.agents-md-and-scripts-agent-section-md-document/1 ]
     author "gemini-4-argon-high"
     created_at 2026-11-18
 }
@@ -330,12 +344,26 @@ record akr.papercut.akr-change-prepare-staged-reports-code-n-files/2 : papercut 
 
 record akr.papercut.akr-context-rejects-a-collated-papercut-key/1 : papercut {
     title "akr context rejects a collated papercut key with a clear retrieval…"
+    state superseded
+    statement """
+        akr context rejects a collated papercut key with a clear retrieval hint, but the papercut workflow has no dedicated context anchor; task orientation required falling back to akr get.
+        """
+    observed_at git:1cbe540937e1126ebcaf6787c6e675324638d033
+    about "akr"
+    author "Codex"
+    created_at 2026-09-18
+}
+
+record akr.papercut.akr-context-rejects-a-collated-papercut-key/2 : papercut {
+    title "akr context rejects a collated papercut key with a clear retrieval…"
     state verified
     statement """
         akr context rejects a collated papercut key with a clear retrieval hint, but the papercut workflow has no dedicated context anchor; task orientation required falling back to akr get.
         """
     observed_at git:1cbe540937e1126ebcaf6787c6e675324638d033
     about "akr"
+    closed_at 2026-12-06
+    supersedes [ @akr.papercut.akr-context-rejects-a-collated-papercut-key/1 ]
     author "Codex"
     created_at 2026-09-18
 }
@@ -1084,6 +1112,88 @@ record akr.papercut.collated-16-papercuts-from-kitchen-concept-lege/2 : papercut
     closed_at 2026-10-06
     supersedes [ @akr.papercut.collated-16-papercuts-from-kitchen-concept-lege/1 ]
     created_at 2026-08-14
+}
+
+record akr.papercut.collated-17-papercuts-from-dustrag-gideon-lege/1 : papercut {
+    title "Collated 17 papercuts from DustRAG, Gideon, Lege-ecosystem, SYS and 5 more"
+    state verified
+    statement """
+        Collated 17 papercuts from D:\projects on 2026-12-07 (D-030). Each source key is also in the collated slot, which is the dedup set for the next run; the sisters were read and never written.
+
+        ## DustRAG @sinorag.papercut.knowledge-propose-rejected-observed-at-with-a [about akr]
+        knowledge.propose rejected observed_at with a 40-hex hash I assembled from the 12-char prefix akr git commit prints (AKR-G011 'not present'); accepting a short hash, or printing the full one on commit, would avoid the guess.
+
+        ## DustRAG @sinorag.papercut.start-returned-zero-live-planning-heads-context [about akr]
+        Start returned zero live planning heads. Context rejected the relevant decision and completed work, so the dataset decision was retrieved with get.
+
+        ## Gideon @evidence-intake-project.papercut.the-first-desktop-context-request-returned-a [about akr]
+        The first desktop context request returned a compact preview over its token cap. Narrowing to the two desktop integration paths returned the bundle and its warnings.
+
+        ## Gideon @evidence-intake-project.papercut.the-mcp-papercut-call-was-rejected-by-the [about Codex AKR integration]
+        The MCP papercut call was rejected by the approval policy. The CLI reports the same friction without requiring a tool approval.
+
+        ## Lege-ecosystem @lege-ecosystem.papercut.akr-check-0-8-2-still-raises-akr-g025-false [about akr]
+        akr check 0.8.2 still raises AKR-G025 false positives on the same shapes the 0.6.2 papercut named: a pipe inside a regex alternation (grep -rn lege-process|lege_process), inside a prose bracket ([40-80 | 40-240 | all]), and asserting final stages (rg -q, jq -e, sha256sum) — 10 warnings on this ledger, several non-pipelines. The earlier papercut was closed in error during reconciliation (no reopen path exists); the defect is still live.
+
+        ## SYS @saveyourskin.papercut.after-akr-git-commit-the-generated-views-differ [about akr]
+        after akr git commit the generated views differ from what a build would emit (AKR-E011 on CURRENT-STATE.md and REVIEW-REQUIRED.md), so every commit needs a second commit that only regenerates views and lock
+
+        ## SYS @saveyourskin.papercut.akr-git-message-and-akr-git-commit-each-took [about akr]
+        akr git message and akr git commit each took over 100 seconds on this ledger (4,389 revisions) on 2026-11-28, long enough that a foreground shell timed out; no progress line is printed while it works
+
+        ## color-print-project @color-print-project.papercut.the-isolated-windows-lege-checkout-inherited [about akr]
+        The isolated Windows Lege checkout inherited CRLF in registered AKR inputs. Even after restoring the ledger text to its canonical bytes, Lege HEAD has legacy scratch references that its current validator rejects. Keep cross-repo verification evidence in the colour-print ledger until the Lege baseline is repaired.
+
+        ## liminaldoc @docwrite.papercut.akr-change-begin-accepts-primary-related-naming [about akr]
+        akr change begin accepts --primary/--related naming a milestone with only a warning, then prepare refuses it (AKR-C032) and the change must be aborted and begun again; begin could refuse up front, and --related could allow a milestone for an evidence-only commit.
+
+        ## liminaldoc @docwrite.papercut.akr-git-commit-m-places-the-caller-s-paragraphs [about akr]
+        `akr git commit -m` places the caller's paragraphs above its generated AKR-* trailer block, so a Co-Authored-By trailer lands in a separate paragraph git does not parse; had to amend with `git commit --amend --trailer`. Accepting `--trailer` would fix it.
+
+        ## liminaldoc @docwrite.papercut.akr-git-commit-silently-cuts-a-summary-over-70 [about akr]
+        akr git commit silently cuts a --summary over ~70 chars to "...", leaving a broken subject that needs an amend; it should refuse or warn at `akr change begin`, where the summary is given.
+
+        ## liminaldoc @docwrite.papercut.committing-only-new-papercuts-prepare-with [about akr]
+        Committing only new papercuts: `prepare` with --untracked-reason refused (AKR-C032, papercuts counted as work needing a primary), while `begin --primary <papercut>` refused a papercut as primary. Only naming an unrelated work record as primary got through.
+
+        ## liminaldoc @docwrite.papercut.in-a-fresh-git-worktree-of-liminaldoc-akr-check [about akr]
+        In a fresh git worktree of liminaldoc, akr check / knowledge.start fail with AKR-T023 because three committed pdf-startup evidence records cite .agent/scratch artifacts that only exist (kept) in the main checkout; had to copy the files and a KEEP manifest into the worktree. Ledger evidence should not cite scratch at all, or the check should tolerate missing kept scratch.
+
+        ## nail-salon @salon.papercut.akr-change-prepare-demands-primary-when-only [about akr]
+        akr change prepare demands --primary when only decision/observation records changed (AKR-C032), then refuses those same keys as not work records, even with --untracked-reason; a commit of records with no work record cannot pass, so it went through plain git commit.
+
+        ## raw-autotune @raw-autotune.papercut.akr-check-on-a-default-cloud-clone-fails-with [about akr]
+        akr check on a default cloud clone fails with AKR-G003 (shallow history) before saying anything else; git fetch --unshallow fixed it. The help line could name that command.
+
+        ## raw-autotune @raw-autotune.papercut.akr-evidence-add-seals-the-record-at-once-so-a [about akr]
+        akr evidence add seals the record at once, so a miscount noticed a minute later, before any commit, needed a second revision that the commit then lists twice under Verified by. An uncommitted evidence record could stay editable until it is committed.
+
+        ## vinta @vinta.papercut.akr-complete-accepts-partial-but-omits-it-from [about akr]
+        akr complete accepts --partial but omits it from help; reconciliation had to probe the flag with a nonexistent key before use.
+        """
+    observed_at git:3d6e3e409efa399f9d057017e3ae42baf505409f
+    about "akr"
+    collated [
+        "sinorag.papercut.knowledge-propose-rejected-observed-at-with-a",
+        "sinorag.papercut.start-returned-zero-live-planning-heads-context",
+        "evidence-intake-project.papercut.the-first-desktop-context-request-returned-a",
+        "evidence-intake-project.papercut.the-mcp-papercut-call-was-rejected-by-the",
+        "lege-ecosystem.papercut.akr-check-0-8-2-still-raises-akr-g025-false",
+        "saveyourskin.papercut.after-akr-git-commit-the-generated-views-differ",
+        "saveyourskin.papercut.akr-git-message-and-akr-git-commit-each-took",
+        "color-print-project.papercut.the-isolated-windows-lege-checkout-inherited",
+        "docwrite.papercut.akr-change-begin-accepts-primary-related-naming",
+        "docwrite.papercut.akr-git-commit-m-places-the-caller-s-paragraphs",
+        "docwrite.papercut.akr-git-commit-silently-cuts-a-summary-over-70",
+        "docwrite.papercut.committing-only-new-papercuts-prepare-with",
+        "docwrite.papercut.in-a-fresh-git-worktree-of-liminaldoc-akr-check",
+        "salon.papercut.akr-change-prepare-demands-primary-when-only",
+        "raw-autotune.papercut.akr-check-on-a-default-cloud-clone-fails-with",
+        "raw-autotune.papercut.akr-evidence-add-seals-the-record-at-once-so-a",
+        "vinta.papercut.akr-complete-accepts-partial-but-omits-it-from"
+    ]
+    author "dk"
+    created_at 2026-12-07
 }
 
 record akr.papercut.collated-17-papercuts-from-evidence-intake/1 : papercut {
@@ -1983,6 +2093,96 @@ record akr.papercut.collated-19-papercuts-from-evidence-intake/2 : papercut {
 
 record akr.papercut.collated-19-papercuts-from-kitchen-concept-lege/1 : papercut {
     title "Collated 19 papercuts from Kitchen-Concept, Lege-ecosystem, LegeOS, SYS and 2 more"
+    state superseded
+    statement """
+        Collated 19 papercuts from /home/dk/rust-projects on 2026-10-28 (D-030). Each source key is also in the collated slot, which is the dedup set for the next run; the sisters were read and never written.
+
+        ## Kitchen-Concept @kitchen.papercut.replacing-a-decision-on-the-same-topic-needs-a [about akr]
+        Replacing a decision on the same topic needs a detour: propose of the new record fails AKR-R002 (both live on one topic), and supersede --with refuses until the new key exists and has no --from/--title. Workaround: propose without topic, repoint dependants, supersede, then revise to add the topic.
+
+        ## Lege-ecosystem @lege-ecosystem.papercut.akr-start-for-outstanding-planning-view-failed [about akr]
+        akr start for outstanding planning view failed with AKR-I022 because the existing index cache was built without FTS5; the mandated planning read could not complete.
+
+        ## Lege-ecosystem @lege-ecosystem.papercut.while-auditing-proposed-records-the-cli [about akr]
+        While auditing proposed records, the CLI spelling of knowledge.start's task argument was not obvious: `akr start --task ...` failed with AKR-C002. The MCP uses a named task field but the CLI expects a positional request; the catalogue's mapping could include this difference.
+
+        ## LegeOS @legeos.papercut.after-committing-the-lxqt-task-as45b3a19 [about akr]
+        After the LXQt commit 45b3a19, knowledge.validate increased from 15 pre-commit warnings to 51 diagnostics: obsolete scopes (G023), historical commands with symbols missing from the current tree (G024), and command-shape checks (G025). None of those older tests changed in this commit; reconcile historical evidence and source-index behavior separately.
+
+        ## LegeOS @legeos.papercut.while-recording-the-lxqt-task-propose-required [about akr]
+        While recording the LXQt task, propose required work slots.intent although an intent claim was supplied. Retried with slots.intent; broad context paths also exceeded the hard output limit and needed a narrowed greeter path.
+
+        ## SYS @saveyourskin.papercut.a-newly-proposed-verified-observation-accepted [about akr]
+        A newly proposed verified observation accepted watches for files introduced in the current working tree, but strict check later raises G022 because the paths are absent at HEAD. No metadata-only watch edit/rebaseline operation is exposed; supersession also cannot fix this without a sealed revision: propose with supersedes refuses L021 while the old observation is verified, and supersede refuses sealed observation replacements (C032). Need a supported atomic observation replacement or metadata-watch correction that preserves sealed prose.
+
+        ## SYS @saveyourskin.papercut.after-the-garden-drop-ledger-commits-akr [about akr]
+        After the garden-drop ledger commits, `akr validate` on this 2711-record ledger took 10m53s of wall clock for one run (0 errors, 224 pre-existing AKR-G023/G024 scope-path warnings), where `akr build && akr validate` had finished inside a 180 s tool timeout an hour earlier; running two validates concurrently made both hang past 12 minutes and had to be killed. The slow stage looks like V-102 scope matching against git at HEAD for every stale-path record; caching the tracked-path set per commit would likely fix it.
+
+        ## SYS @saveyourskin.papercut.akr-0-5-2-g024-g025-scan-quoted-jq-programs-as [about akr]
+        AKR 0.5.2 G024/G025 scan quoted jq programs as shell pipelines and test filters; a valid jq -e object expression raised both errors. Historical placeholder commands also need a report-only representation instead of reclassifying their prose as runnable gates. Fresh-head validation's unscoped git grep over tracked assets takes several minutes.
+
+        ## SYS @saveyourskin.papercut.akr-handoff-worker-cut-on-2026-10-27-07-03 [about akr]
+        `akr handoff worker` cut on 2026-10-27 07:03 never returned: its --known text quoted the seed-corpus lane command in backticks (`cargo run --release -p sys_headless -- --seed-corpus ... --out DIR --write-corpus`) and the tool compiled and executed that line literally (task output shows `Running target/release/sys_headless --seed-corpus ... --out DIR --write-corpus`, 95/144 witnesses into a repo-root DIR/ before the session was killed ~75 min later); no packet was written, and the parent session blocked on it for the rest of the day. Guess: the packet cutter runs any shell-looking string it finds in --command/--known to capture a result; it should never execute text, or should require an explicit opt-in flag.
+
+        ## SYS @saveyourskin.papercut.knowledge-context-with-budget-tokens-12000-for [about akr]
+        knowledge.context with budget_tokens 12000 for saveyourskin.work.dunwold-profession-offices returned a 210,403-character bundle that the harness refused and spilled to a file; the goal record itself came back with only key/rev/title, so the budget neither bounded the bundle nor protected the goal's intent. Had to fall back to knowledge.get per record.
+
+        ## SYS @saveyourskin.papercut.rewriting-a-work-record-s-acceptance-block-via [about akr]
+        Rewriting a work record's acceptance block via knowledge.revise flipped a stale citation to satisfied: re-citing the September E5 evidence (whose fixture provably fails at HEAD) in rev 8 computed as satisfied until I removed the citation in rev 9. A revise that carries a stale verified_by forward should keep it stale, or warn; silent laundering risks false greens.
+
+        ## SYS @saveyourskin.papercut.superseding-a-mistaken-empirical-observation [about akr]
+        Superseding a mistaken empirical observation/evidence with newly proposed corrected empirical records fails AKR-C032 because observation/evidence initialize verified, while supersede edits replacements only if proposed. The diagnostic recommends sealed revise, forbidden by project workflow; retained explicit correction records instead.
+
+        ## TemplarTorrent @templartorrent.papercut.knowledge-revise-accepted-an-observation-whose [about akr]
+        knowledge.revise accepted an observation whose observed_at named a commit that does not exist, and wrote the revision; only the next `akr check` reported AKR-G011. knowledge.propose rejects the same input up front. revise should run the same commit-presence check before writing.
+
+        ## nofurthercontact @nofurthercontact.papercut.knowledge-handoff-open-mcp-for-packet-wk [about akr]
+        knowledge.handoff_open (MCP) for packet wk-e8cf5f5dc165 returned only the structured index (sections list, drift) and none of the briefing text its description promises; had to rerun `akr handoff open <id>` on the CLI to read the assignment, notes and commands.
+
+        ## nofurthercontact @nofurthercontact.papercut.opening-the-worker-packet-from-inside-a [about akr]
+        Opening the worker packet from inside a worktree checkout fails (AKR-C043: no handoff object): packets live only in the main checkout's .agent/handoffs, which is not versioned, so worktree agents read the JSON by absolute path. Falling back to the main checkout's .agent/handoffs would fix it.
+
+        ## nofurthercontact @nofurthercontact.papercut.proposing-an-active-decision-was-refused-twice [about akr]
+        Proposing an active decision was refused twice: first for citing nothing (V-021), then because supported_by may not target a constraint (V-005) although the propose tool's kind description lists supported_by among decision relations without naming allowed targets; the second error's help text was what made it clear. Separately, papercut and evidence writes fail with AKR-G001 on a repository with no commits, which forced a root commit before any Phase-0 ledger evidence could be recorded.
+
+        ## nofurthercontact @nofurthercontact.papercut.the-handoff-briefing-named-constraints-by-short [about akr]
+        The handoff briefing named constraints by short name (foot-ray-geometry, ...); 'akr get foot-ray-geometry' and 'akr get constraint.foot-ray-geometry' both fail with AKR-L001 and only '@nofurthercontact.constraint.foot-ray-geometry' resolves. A did-you-mean on a unique suffix match would save the retry.
+
+        ## nofurthercontact @nofurthercontact.papercut.the-handoff-open-command-fails-with-akr-c043-no [about akr]
+        The handoff open command fails with AKR-C043 (no handoff object) when run inside a git worktree of the repository: packets live only in the main checkout's untracked state, so a worktree-isolated worker has to open its packet from the parent checkout. Resolving the main worktree via the git common dir would fix it.
+
+        ## nofurthercontact @nofurthercontact.papercut.worker-packet-opened-from-a-worktree-akr [about akr]
+        Worker packet opened from a worktree: `akr handoff open wk-05dd5c1fcefd` fails with AKR-C043 inside the worktree, because the handoff store and the uncommitted revision of the work record exist only in the main checkout. The worker saw v1 of the record, and its evidence had to be written to the main checkout's ledger. Packets cut for worktree agents could embed the record bodies, or `handoff open` could fall back to the main checkout.
+        """
+    observed_at git:1fa96ea4a7d77fbf9f05c8b12ebad033b1ea896b
+    about "akr"
+    collated [
+        "kitchen.papercut.replacing-a-decision-on-the-same-topic-needs-a",
+        "lege-ecosystem.papercut.akr-start-for-outstanding-planning-view-failed",
+        "lege-ecosystem.papercut.while-auditing-proposed-records-the-cli",
+        "legeos.papercut.after-committing-the-lxqt-task-as45b3a19",
+        "legeos.papercut.while-recording-the-lxqt-task-propose-required",
+        "saveyourskin.papercut.a-newly-proposed-verified-observation-accepted",
+        "saveyourskin.papercut.after-the-garden-drop-ledger-commits-akr",
+        "saveyourskin.papercut.akr-0-5-2-g024-g025-scan-quoted-jq-programs-as",
+        "saveyourskin.papercut.akr-handoff-worker-cut-on-2026-10-27-07-03",
+        "saveyourskin.papercut.knowledge-context-with-budget-tokens-12000-for",
+        "saveyourskin.papercut.rewriting-a-work-record-s-acceptance-block-via",
+        "saveyourskin.papercut.superseding-a-mistaken-empirical-observation",
+        "templartorrent.papercut.knowledge-revise-accepted-an-observation-whose",
+        "nofurthercontact.papercut.knowledge-handoff-open-mcp-for-packet-wk",
+        "nofurthercontact.papercut.opening-the-worker-packet-from-inside-a",
+        "nofurthercontact.papercut.proposing-an-active-decision-was-refused-twice",
+        "nofurthercontact.papercut.the-handoff-briefing-named-constraints-by-short",
+        "nofurthercontact.papercut.the-handoff-open-command-fails-with-akr-c043-no",
+        "nofurthercontact.papercut.worker-packet-opened-from-a-worktree-akr"
+    ]
+    author "dk"
+    created_at 2026-10-28
+}
+
+record akr.papercut.collated-19-papercuts-from-kitchen-concept-lege/2 : papercut {
+    title "Collated 19 papercuts from Kitchen-Concept, Lege-ecosystem, LegeOS, SYS and 2 more"
     state verified
     statement """
         Collated 19 papercuts from /home/dk/rust-projects on 2026-10-28 (D-030). Each source key is also in the collated slot, which is the dedup set for the next run; the sisters were read and never written.
@@ -2067,6 +2267,8 @@ record akr.papercut.collated-19-papercuts-from-kitchen-concept-lege/1 : papercut
         "nofurthercontact.papercut.the-handoff-open-command-fails-with-akr-c043-no",
         "nofurthercontact.papercut.worker-packet-opened-from-a-worktree-akr"
     ]
+    closed_at 2026-12-06
+    supersedes [ @akr.papercut.collated-19-papercuts-from-kitchen-concept-lege/1 ]
     author "dk"
     created_at 2026-10-28
 }
@@ -3308,12 +3510,26 @@ record akr.papercut.i-tried-assuming-get-supported-a-source/2 : papercut {
 
 record akr.papercut.in-crates-akr-gui-src-main-rs-two-unit-tests/1 : papercut {
     title "In crates/akr-gui/src/main.rs, two unit tests seeded tabs via…"
+    state superseded
+    statement """
+        In crates/akr-gui/src/main.rs, two unit tests seeded tabs via Path::canonicalize() (which retains the \\?\ prefix on Windows) while open_workspace normalized paths via workspace_root() (which strips \\?\), causing tab-deduplication assertions to fail on Windows until the tests used workspace_root().
+        """
+    observed_at git:cfb4289a5c92b9e7ee1863195cb503db21c0320d
+    about "akr"
+    author "gemini-4-argon-high"
+    created_at 2026-11-18
+}
+
+record akr.papercut.in-crates-akr-gui-src-main-rs-two-unit-tests/2 : papercut {
+    title "In crates/akr-gui/src/main.rs, two unit tests seeded tabs via…"
     state verified
     statement """
         In crates/akr-gui/src/main.rs, two unit tests seeded tabs via Path::canonicalize() (which retains the \\?\ prefix on Windows) while open_workspace normalized paths via workspace_root() (which strips \\?\), causing tab-deduplication assertions to fail on Windows until the tests used workspace_root().
         """
     observed_at git:cfb4289a5c92b9e7ee1863195cb503db21c0320d
     about "akr"
+    closed_at 2026-12-06
+    supersedes [ @akr.papercut.in-crates-akr-gui-src-main-rs-two-unit-tests/1 ]
     author "gemini-4-argon-high"
     created_at 2026-11-18
 }
