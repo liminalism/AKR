@@ -465,6 +465,10 @@ pub fn prepare(session: &Session, write: bool) -> Result<Output, EnvError> {
             if delta.trace.len() == 1 { "y" } else { "ies" }
         ));
     }
+    let advisory = primary_closure_advisory(session, intent.primary_work.as_deref());
+    if let Some(note) = &advisory {
+        text.push_str(&format!("  advisory         {note}\n"));
+    }
 
     if write {
         intent.prepared_tree = Some(tree.clone());
@@ -473,14 +477,32 @@ pub fn prepare(session: &Session, write: bool) -> Result<Output, EnvError> {
         text.push_str("\nnext: akr git commit\n");
     }
 
-    Ok(Output::plain(
-        text,
-        Value::object(vec![
-            ("id", Value::string(intent.id)),
-            ("tree", Value::string(tree)),
-            ("implementation_digest", Value::string(digest)),
-            ("prepared", Value::bool(write)),
-        ]),
+    let mut fields = vec![
+        ("id", Value::string(intent.id)),
+        ("tree", Value::string(tree)),
+        ("implementation_digest", Value::string(digest)),
+        ("prepared", Value::bool(write)),
+    ];
+    if let Some(note) = advisory {
+        fields.push(("advisory", Value::string(note)));
+    }
+    Ok(Output::plain(text, Value::object(fields)))
+}
+
+/// Non-blocking closure/signoff advisory for a transaction's primary planning record.
+fn primary_closure_advisory(session: &Session, primary: Option<&str>) -> Option<String> {
+    let raw = primary?.trim();
+    let trimmed = raw.strip_prefix('@').unwrap_or(raw);
+    let key_part = trimmed.split('/').next().unwrap_or(trimmed);
+    let model = session.resolve();
+    let candidate = akr_core::freshness::closure_candidates(&model)
+        .into_iter()
+        .find(|c| c.reason.is_actionable() && c.id.key.to_string() == key_part)?;
+    Some(format!(
+        "{} ({}) — next: `{}`",
+        candidate.id,
+        candidate.reason.summary(),
+        candidate.hint
     ))
 }
 
@@ -721,7 +743,13 @@ pub fn git_hook(session: &Session, name: &str) -> Result<Output, EnvError> {
             ]),
         )),
         "pre-commit" => match prepare(session, false) {
-            Ok(output) => Ok(Output::plain("AKR OK\n", output.result)),
+            Ok(output) => {
+                let text = match output.result.get("advisory").and_then(Value::as_str) {
+                    Some(note) => format!("AKR OK\nnote: {note}\n"),
+                    None => "AKR OK\n".to_owned(),
+                };
+                Ok(Output::plain(text, output.result))
+            }
             Err(error) => Ok(Output::plain(
                 format!("{error}\n"),
                 Value::object(vec![("ok", Value::bool(false))]),

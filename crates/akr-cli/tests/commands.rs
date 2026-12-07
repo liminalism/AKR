@@ -171,6 +171,8 @@ fn dirty_source_lock_stays_current_when_the_exact_ledger_is_committed() {
         "work",
         "--from",
         "new-work.akr",
+        "--no-acceptance",
+        "test fixture",
     ]);
     assert_eq!(run.code, 0, "{}", run.output());
     assert_eq!(example.run(&["build"]).code, 0);
@@ -196,7 +198,9 @@ fn dirty_source_lock_stays_current_when_the_exact_ledger_is_committed() {
                 "--kind",
                 "work",
                 "--from",
-                "more-work.akr"
+                "more-work.akr",
+                "--no-acceptance",
+                "test fixture",
             ])
             .code,
         0

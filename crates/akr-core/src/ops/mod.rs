@@ -336,6 +336,7 @@ pub fn propose(
     if record.author.is_none() {
         record.author.clone_from(&context.author);
     }
+    refuse_work_without_acceptance(Operation::Propose, &record)?;
 
     let file = conventional_file(key, kind);
     apply(
@@ -346,6 +347,76 @@ pub fn propose(
         &record,
         ChangeKind::Created,
     )
+}
+
+/// Whether a `work` record carries an explicit opt-out from acceptance checks in its
+/// `note` slot (`no_acceptance: <reason>` or `exploratory: <reason>`).
+#[must_use]
+pub fn has_no_acceptance_opt_out(record: &Record) -> bool {
+    let Some(ContentValue::Prose(note) | ContentValue::Text(note)) =
+        record.get(ContentSlot::Note)
+    else {
+        return false;
+    };
+    note.lines().any(|line| {
+        let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        (lower.starts_with("no_acceptance:") && trimmed["no_acceptance:".len()..].trim() != "")
+            || (lower.starts_with("exploratory:") && trimmed["exploratory:".len()..].trim() != "")
+    })
+}
+
+/// Stamps an explicit `no_acceptance: <reason>` marker into a record's `note` slot.
+pub fn apply_no_acceptance_opt_out(record: &mut Record, reason: &str) {
+    let marker = format!("no_acceptance: {}", reason.trim());
+    match record.content.get_mut(&ContentSlot::Note) {
+        Some(ContentValue::Prose(existing) | ContentValue::Text(existing)) => {
+            if !existing.trim().is_empty() {
+                existing.push('\n');
+            }
+            existing.push_str(&marker);
+        }
+        _ => {
+            let value = if marker.contains('\n') {
+                ContentValue::Prose(marker)
+            } else {
+                ContentValue::Text(marker)
+            };
+            record.content.insert(ContentSlot::Note, value);
+        }
+    }
+}
+
+/// Write-time acceptance gate for `work` records (non-retroactive on existing ledgers).
+///
+/// New live `work` records must carry either an `acceptance` block with at least one check
+/// or an explicit opt-out (`--no-acceptance "<reason>"` / `no_acceptance: <reason>` in
+/// `note`). Existing work records in historical ledgers that predate this gate remain
+/// valid and revisable, but removing acceptance checks from a work record that already had
+/// them is refused without an explicit opt-out.
+fn refuse_work_without_acceptance(operation: Operation, record: &Record) -> Result<(), Refused> {
+    if record.kind != Kind::Work || !record.is_live() {
+        return Ok(());
+    }
+    let has_checks = record
+        .acceptance
+        .as_ref()
+        .is_some_and(|acceptance| !acceptance.checks.is_empty());
+    if has_checks || has_no_acceptance_opt_out(record) {
+        return Ok(());
+    }
+    Err(Refused::new(
+        operation,
+        codes::T006,
+        format!(
+            "{}: new live `work` record requires at least one acceptance check or an explicit opt-out",
+            record.id
+        ),
+    )
+    .with_help(
+        "add an `acceptance` block (e.g. a `command` or `manual` check), or pass \
+         `--no-acceptance \"<reason>\"` (MCP: `no_acceptance`) for exploratory work",
+    ))
 }
 
 /// Refuses to create a new key with a retired kind (D-046, `AKR-T008`).
@@ -409,6 +480,7 @@ pub fn propose_many(context: &WriteContext, templates: &[Record]) -> WriteResult
         if record.author.is_none() {
             record.author.clone_from(&context.author);
         }
+        refuse_work_without_acceptance(Operation::Propose, &record)?;
         edits.push((
             conventional_file(key, record.kind),
             record,
@@ -472,6 +544,13 @@ pub fn revise_with_dispositions(
         ReviseMode::Auto => !head.is_sealed(),
     };
 
+    let head_had_acceptance_or_opt_out = head.kind == Kind::Work
+        && (head
+            .acceptance
+            .as_ref()
+            .is_some_and(|acceptance| !acceptance.checks.is_empty())
+            || has_no_acceptance_opt_out(&head));
+
     if !in_place {
         // A new revision must retire the old one in the same write. Leaving both live
         // would be two live heads (V-012), and `docs/07` §4 refuses to write a ledger
@@ -479,19 +558,12 @@ pub fn revise_with_dispositions(
         // `docs/04` §2.1, which describes the unretired intermediate state.
         let mut record = edited(&head, edits);
         record.id = RevisionId::new(key.clone(), head.id.revision + 1);
-        // The successor keeps the state it inherits, and `--state` is how you move it
-        // (D-043). This used to reset to the class's initial state, which read as uniform
-        // and was not: for an empirical class the initial state is `verified`, which is
-        // where the record already was, so an observation appeared to keep its state while
-        // a work record, milestone or decision was silently returned to `proposed` by the
-        // identical call. The hint was printed, but the demotion was the default, and it
-        // contradicts D-038 — revising a record is not redefining it, so a revision is not
-        // a fresh proposal. The acceptance guard is unaffected and is the better one: V-020
-        // re-compares every acceptance reference against the commit this revision lands in,
-        // and the write lists them.
         record.state = head.state;
         if let Some(state) = edits.state {
             record.state = state;
+        }
+        if head_had_acceptance_or_opt_out {
+            refuse_work_without_acceptance(Operation::Revise, &record)?;
         }
         let mut applied = retire_and_replace(
             context,
@@ -516,6 +588,9 @@ pub fn revise_with_dispositions(
 
     let mut record = edited(&head, edits);
     record.id = head.id.clone();
+    if head_had_acceptance_or_opt_out {
+        refuse_work_without_acceptance(Operation::Revise, &record)?;
+    }
     let change = if edits.state.is_some() && edits.title.is_none() && edits.replace_with.is_none() {
         ChangeKind::StateChanged {
             from: head.state,
@@ -1637,8 +1712,10 @@ pub fn complete_with_options(
             ),
         )
         .with_help(
-            "for a `command` check that passed, rerun with --pass <id>; otherwise record the \
-             evidence and rerun with --check <id>=<evidence-ref>",
+            "for a `command` check that passed, rerun with --pass <id>; for a manual check, \
+             rerun with --signoff <id> --note \"...\"; otherwise record the evidence and rerun \
+             with --check <id>=<evidence-ref>. Add --partial to stamp passing checks without \
+             completing yet",
         );
         refusal.diagnostics = probe;
         refusal.unsatisfied_checks = unsatisfied;
@@ -1711,12 +1788,12 @@ pub fn trace_append(context: &WriteContext, key: &LogicalKey, entries: &[String]
     let head = head_of(&staged, key, operation)?.clone();
     let file = file_of(&staged, &head.id, operation)?;
 
-    if head.kind != Kind::Work {
+    if !matches!(head.kind, Kind::Work | Kind::Milestone) {
         return Err(Refused::new(
             operation,
             codes::T002,
             format!(
-                "{} is a {}; only a work record carries a trace",
+                "{} is a {}; only a work or milestone record carries a trace",
                 head.id, head.kind
             ),
         )

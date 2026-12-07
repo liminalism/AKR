@@ -282,7 +282,9 @@
          "doc": "The outcome wanted and what makes it necessary. Not a list of files or functions: the diff shows those."},
         {"name": "target", "type": "date", "required": false},
         {"name": "note", "type": "prose", "required": false,
-         "doc": "Free-form operator commentary. Informational only; no validation consequence. Rendered by views for records in terminal states (D-026)."}
+         "doc": "Free-form operator commentary. Informational only; no validation consequence. Rendered by views for records in terminal states (D-026)."},
+        {"name": "trace", "type": "string[]", "required": false,
+         "doc": "Reasoning steps, one short line each, appended as the work or milestone proceeds: why this approach, what the code as found forced, what was tried and dropped. Aim for 25 words an entry; 40 is the limit. Append with `akr trace`; never restate the diff (D-047)."}
       ],
       "required_blocks": ["acceptance"]
     },
@@ -296,7 +298,7 @@
         {"name": "note", "type": "prose", "required": false,
          "doc": "Free-form operator commentary. Informational only; no validation consequence. Rendered by views for records in terminal states (D-026)."},
         {"name": "trace", "type": "string[]", "required": false,
-         "doc": "Reasoning steps, one short line each, appended as the work proceeds: why this approach, what the code as found forced, what was tried and dropped. Aim for 25 words an entry; 40 is the limit. Append with `akr trace`; never restate the diff (D-047)."}
+         "doc": "Reasoning steps, one short line each, appended as the work or milestone proceeds: why this approach, what the code as found forced, what was tried and dropped. Aim for 25 words an entry; 40 is the limit. Append with `akr trace`; never restate the diff (D-047)."}
       ],
       "optional_blocks": ["acceptance", "disposition"]
     },

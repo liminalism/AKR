@@ -112,7 +112,7 @@ fn a_trace_entry_over_forty_words_is_refused_and_one_over_twenty_five_is_noted()
     assert!(
         wrong_kind
             .output()
-            .contains("only a work record carries a trace"),
+            .contains("only a work or milestone record carries a trace"),
         "{}",
         wrong_kind.output()
     );
@@ -522,6 +522,8 @@ fn an_intent_that_lists_files_draws_a_note_and_is_still_written() {
         "Shared spine",
         "--from",
         "inventory.akr",
+        "--no-acceptance",
+        "test fixture",
     ]);
     assert_eq!(
         propose.code,
@@ -548,6 +550,8 @@ fn an_intent_that_lists_files_draws_a_note_and_is_still_written() {
         "One reducer",
         "--from",
         "reason.akr",
+        "--no-acceptance",
+        "test fixture",
     ]);
     assert_eq!(quiet.code, 0, "{}", quiet.output());
     assert!(!quiet.stdout.contains("names code"), "{}", quiet.output());

@@ -255,6 +255,8 @@ pub fn call_id_at(
             },
         ),
         ToolId::Papercut => papercut(root, arguments),
+        ToolId::PapercutReopen => papercut_reopen(root, arguments),
+        ToolId::ReviewQueue => review_queue(root, arguments),
     }
 }
 
@@ -363,17 +365,15 @@ fn search(root: &Path, arguments: &Value) -> Result<ToolResult, ToolError> {
         .get("offset")
         .and_then(Value::as_integer)
         .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(0)
-        .min(100);
+        .unwrap_or(0);
     let page_size = arguments
         .get("limit")
         .and_then(Value::as_integer)
         .and_then(|n| usize::try_from(n).ok())
         .unwrap_or(20)
-        .clamp(1, 100);
+        .clamp(1, 500);
     // Fetch one extra ranked row so the MCP surface can publish an honest continuation.
-    // The search store deliberately exposes at most its documented top 100 results.
-    let fetch_limit = offset.saturating_add(page_size).saturating_add(1).min(100);
+    let fetch_limit = offset.saturating_add(page_size).saturating_add(1);
     let command = Command::Search {
         query: query.to_owned(),
         // Never raw FTS5 over MCP. An agent writing a query has no way to know that a
@@ -384,6 +384,7 @@ fn search(root: &Path, arguments: &Value) -> Result<ToolResult, ToolError> {
         states,
         slot,
         limit: Some(fetch_limit),
+        all: false,
     };
     let mut session = open(root, false)?;
     let mut output = commands::run(&mut session, &command).map_err(environment)?;
@@ -410,8 +411,14 @@ fn paginate_search(output: &mut Output, offset: usize, page_size: usize) {
         .and_then(Value::as_array)
         .unwrap_or(&[])
         .to_vec();
+    let total_count = output
+        .result
+        .get("total_count")
+        .and_then(Value::as_integer)
+        .and_then(|n| usize::try_from(n).ok())
+        .unwrap_or(all.len());
     let page: Vec<Value> = all.iter().skip(offset).take(page_size).cloned().collect();
-    let has_more = offset.saturating_add(page.len()) < all.len();
+    let has_more = offset.saturating_add(page.len()) < total_count;
     let next_offset = has_more.then(|| offset.saturating_add(page.len()));
 
     if let Value::Object(fields) = &mut output.result {
@@ -421,6 +428,7 @@ fn paginate_search(output: &mut Output, offset: usize, page_size: usize) {
                 "count" => {
                     *value = Value::integer(i64::try_from(page.len()).unwrap_or(i64::MAX));
                 }
+                "truncated" => *value = Value::bool(has_more),
                 _ => {}
             }
         }
@@ -992,7 +1000,16 @@ fn build_proposed_record(
         },
         arguments,
     )?;
-    let template = record::parse(&source, &parsed)?;
+    let mut template = record::parse(&source, &parsed)?;
+    if let Some(reason) = arguments.get("no_acceptance").and_then(Value::as_str) {
+        if reason.trim().is_empty() {
+            return Err(ToolError::new(
+                "AKR-C004",
+                "`no_acceptance` requires a non-empty reason",
+            ));
+        }
+        akr_core::ops::apply_no_acceptance_opt_out(&mut template, reason);
+    }
     Ok((parsed, kind, title.to_owned(), template))
 }
 
@@ -1107,6 +1124,15 @@ fn revise(root: &Path, arguments: &Value) -> Result<ToolResult, ToolError> {
     )
     .map_err(environment)?;
     replacement.dispositions.clone_from(&head.dispositions);
+    if let Some(reason) = arguments.get("no_acceptance").and_then(Value::as_str) {
+        if reason.trim().is_empty() {
+            return Err(ToolError::new(
+                "AKR-C004",
+                "`no_acceptance` requires a non-empty reason",
+            ));
+        }
+        akr_core::ops::apply_no_acceptance_opt_out(&mut replacement, reason);
+    }
     let requested_state = arguments
         .get("state")
         .and_then(Value::as_str)
@@ -1229,6 +1255,7 @@ fn complete(root: &Path, arguments: &Value) -> Result<ToolResult, ToolError> {
     // of an evidence reference. The spelling is the CLI's `--pass <check>[=<commit>]`,
     // parsed by the same function, so both surfaces accept and refuse the same things.
     let mut passes: Vec<String> = Vec::new();
+    let mut signoffs: Vec<(String, String)> = Vec::new();
     if let Some(Value::Object(pairs)) = arguments.get("checks") {
         for (id, reference) in pairs {
             if let Some(commit) = reference.get("passed_at") {
@@ -1245,11 +1272,21 @@ fn complete(root: &Path, arguments: &Value) -> Result<ToolResult, ToolError> {
                 });
                 continue;
             }
+            if let Some(note) = reference.get("signoff") {
+                let text = note.as_str().ok_or_else(|| {
+                    ToolError::new(
+                        "AKR-C004",
+                        format!("check `{id}`: signoff must be a non-empty string note"),
+                    )
+                })?;
+                signoffs.push((id.clone(), text.to_owned()));
+                continue;
+            }
             let text = reference.as_str().ok_or_else(|| {
                 ToolError::new(
                     "AKR-C004",
                     format!(
-                        "check `{id}` needs an evidence reference, or {{\"passed_at\": \"HEAD\"}} for a command check that passed"
+                        "check `{id}` needs an evidence reference, {{\"passed_at\": \"HEAD\"}} for a command check, or {{\"signoff\": \"<note>\"}} for a manual check"
                     ),
                 )
             })?;
@@ -1268,6 +1305,11 @@ fn complete(root: &Path, arguments: &Value) -> Result<ToolResult, ToolError> {
     akr_cli::write::ensure_commits_exist(&session, &commits).map_err(environment)?;
     let partial = flag(arguments, "partial");
     let context = write_context(&session);
+    if !signoffs.is_empty() {
+        let signoff_refs = akr_cli::write::apply_signoffs(&session, &context, &parsed, &signoffs)
+            .map_err(environment)?;
+        checks.extend(signoff_refs);
+    }
     Ok(ToolResult::Structured(write_result(
         &session,
         &parsed,
@@ -1460,6 +1502,41 @@ fn papercut(root: &Path, arguments: &Value) -> Result<ToolResult, ToolError> {
             Some(record),
         ),
     )?))
+}
+
+fn papercut_reopen(root: &Path, arguments: &Value) -> Result<ToolResult, ToolError> {
+    let key = required_str(arguments, "key")?;
+    let command = Command::PapercutReopen {
+        key: key.to_owned(),
+    };
+    let mut session = open(root, true)?;
+    let output = commands::run(&mut session, &command).map_err(environment)?;
+    Ok(ToolResult::Structured(finish(&session.sources, output)?))
+}
+
+fn review_queue(root: &Path, arguments: &Value) -> Result<ToolResult, ToolError> {
+    let stale_only = flag(arguments, "stale_only");
+    let at_risk_only = flag(arguments, "at_risk_only");
+    let closure_only = flag(arguments, "closure_only");
+    let active = usize::from(stale_only) + usize::from(at_risk_only) + usize::from(closure_only);
+    if active > 1 {
+        return Err(ToolError::new(
+            "AKR-C005",
+            "`stale_only`, `at_risk_only`, and `closure_only` are mutually exclusive",
+        ));
+    }
+    let kinds = string_list(arguments, "kinds");
+    let command = Command::ReviewQueue {
+        stale_only,
+        at_risk_only,
+        closure_only,
+        kinds,
+    };
+    let mut session = open(root, false)?;
+    let output = commands::run(&mut session, &command).map_err(environment)?;
+    let text = output.text.clone();
+    let structured = finish(&session.sources, output)?;
+    Ok(ToolResult::Read { text, structured })
 }
 
 // -------------------------------------------------------------------------------------

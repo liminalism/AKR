@@ -85,7 +85,9 @@ pub const fn budget_for_id(tool: ToolId) -> Budget {
         | ToolId::HandoffCreate
         | ToolId::HandoffResult
         | ToolId::HandoffDiscard
-        | ToolId::Papercut => Budget::new(300, 500),
+        | ToolId::Papercut
+        | ToolId::PapercutReopen => Budget::new(300, 500),
+        ToolId::ReviewQueue => Budget::new(1_200, 2_500),
     }
 }
 

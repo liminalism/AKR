@@ -21,6 +21,7 @@
 //! clock, so that two runs on the same sources at the same commit on the same stated day
 //! produce identical flags (`docs/06-compiler-pipeline.md` §4).
 
+pub mod closure;
 pub mod glob;
 
 use crate::diagnostics::{Diagnostic, Subject};
@@ -31,6 +32,7 @@ use crate::model::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use closure::{ClosureCandidate, ClosureReason, closure_candidates};
 pub use glob::{GlobError, matches as glob_matches, validate as validate_glob};
 
 // -------------------------------------------------------------------------------------

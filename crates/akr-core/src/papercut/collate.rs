@@ -22,6 +22,8 @@ use std::path::Path;
 pub struct CollatedPapercut {
     /// The sibling project's directory name.
     pub project: String,
+    /// Absolute path to the sibling workspace root (used by `--close-source`).
+    pub workspace_root: std::path::PathBuf,
     /// The source papercut's logical key, e.g. `bpg.papercut.fts5-error`.
     pub key: LogicalKey,
     /// The source papercut's one-line title.
@@ -229,6 +231,7 @@ pub fn collect(
             }
             entries.push(CollatedPapercut {
                 project: project.clone(),
+                workspace_root: dir.clone(),
                 key,
                 title,
                 about,

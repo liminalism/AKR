@@ -81,13 +81,33 @@ pub fn run(session: &Session, command: &Command) -> Result<Output, EnvError> {
             kind,
             title,
             from,
+            no_acceptance,
         } => {
             let key = parse_key(key)?;
             let kind = match kind {
                 Some(text) => parse_kind(text)?,
                 None => kind_from_file(session, from.as_deref())?,
             };
-            let template = body_from(session, from.as_deref(), &key, kind)?.map(|body| body.record);
+            let mut template =
+                body_from(session, from.as_deref(), &key, kind)?.map(|body| body.record);
+            if let Some(reason) = no_acceptance {
+                if reason.trim().is_empty() {
+                    return Err(EnvError::new(
+                        "AKR-C004",
+                        "--no-acceptance requires a non-empty reason",
+                    ));
+                }
+                let record = template.get_or_insert_with(|| {
+                    let mut blank = akr_core::model::RecordBuilder::new(&key.to_string(), 1, kind)
+                        .state(kind.class().initial()[0])
+                        .build();
+                    if let Some(t) = title.as_deref() {
+                        blank.title = t.to_owned();
+                    }
+                    blank
+                });
+                akr_core::ops::apply_no_acceptance_opt_out(record, reason);
+            }
             if let Some(record) = &template {
                 ensure_commits_exist(session, &commits_named_by(record))?;
             }
@@ -112,6 +132,7 @@ pub fn run(session: &Session, command: &Command) -> Result<Output, EnvError> {
             title,
             in_place,
             dispositions,
+            no_acceptance,
         } => {
             let key = parse_key(key)?;
             let mode = if *in_place {
@@ -147,6 +168,22 @@ pub fn run(session: &Session, command: &Command) -> Result<Output, EnvError> {
                 } else {
                     edits.replace_with = Some(Box::new(body.record));
                 }
+            }
+            if let Some(reason) = no_acceptance {
+                if reason.trim().is_empty() {
+                    return Err(EnvError::new(
+                        "AKR-C004",
+                        "--no-acceptance requires a non-empty reason",
+                    ));
+                }
+                let mut target = edits
+                    .replace_with
+                    .take()
+                    .map(|b| *b)
+                    .or_else(|| session.ledger.head(&key).ok().cloned())
+                    .ok_or_else(|| EnvError::new("AKR-L001", format!("{key} does not resolve")))?;
+                akr_core::ops::apply_no_acceptance_opt_out(&mut target, reason);
+                edits.replace_with = Some(Box::new(target));
             }
             let dispositions = parse_dispositions(dispositions)?;
             render(
@@ -211,8 +248,19 @@ pub fn run(session: &Session, command: &Command) -> Result<Output, EnvError> {
             key,
             checks,
             passes,
+            signoffs,
+            note,
             partial,
-        } => complete(session, &context, key, checks, passes, *partial),
+        } => complete(
+            session,
+            &context,
+            key,
+            checks,
+            passes,
+            signoffs,
+            note.as_deref(),
+            *partial,
+        ),
         Command::Trace { key, entries } => trace(session, &context, key, entries),
         Command::Abandon {
             key,
@@ -249,6 +297,7 @@ pub fn run(session: &Session, command: &Command) -> Result<Output, EnvError> {
         Command::PapercutClose { key, closed_at } => {
             papercut_close(session, &context, key, closed_at.as_deref())
         }
+        Command::PapercutReopen { key } => papercut_reopen(session, &context, key),
         Command::PapercutReset {
             projects,
             namespace,
@@ -266,6 +315,7 @@ pub fn run(session: &Session, command: &Command) -> Result<Output, EnvError> {
             about,
             all,
             dry_run,
+            close_source,
         } => papercut_collate(
             session,
             &context,
@@ -274,6 +324,7 @@ pub fn run(session: &Session, command: &Command) -> Result<Output, EnvError> {
             about,
             *all,
             *dry_run,
+            *close_source,
         ),
         Command::EvidenceAdd {
             key,
@@ -344,6 +395,47 @@ fn papercut_close(
     replacement
         .content
         .insert(ContentSlot::ClosedAt, ContentValue::Date(date));
+    render(
+        session,
+        akr_core::ops::revise_with_dispositions(
+            context,
+            &key,
+            ReviseMode::Auto,
+            &Edits {
+                replace_with: Some(Box::new(replacement)),
+                ..Edits::default()
+            },
+            &[],
+        ),
+    )
+}
+
+/// Reopens a closed papercut by removing `closed_at` in a successor revision, preserving
+/// the closed revision in history.
+fn papercut_reopen(
+    session: &Session,
+    context: &WriteContext,
+    key: &str,
+) -> Result<Output, EnvError> {
+    let key = parse_key(key)?;
+    let head = session
+        .ledger
+        .head(&key)
+        .map_err(|error| EnvError::new("AKR-L001", error.to_string()))?;
+    if head.kind != Kind::Papercut {
+        return Err(EnvError::new(
+            "AKR-C004",
+            format!("{key} is a {}, not a papercut", head.kind),
+        ));
+    }
+    if head.get(ContentSlot::ClosedAt).is_none() {
+        return Ok(Output::plain(
+            format!("{key} is already open\n"),
+            Value::object(vec![("reopened", Value::bool(false))]),
+        ));
+    }
+    let mut replacement = head.clone();
+    replacement.content.remove(&ContentSlot::ClosedAt);
     render(
         session,
         akr_core::ops::revise_with_dispositions(
@@ -671,24 +763,176 @@ fn derived_title(summary: &str) -> String {
     title
 }
 
-/// `akr complete`: evidence references, and command checks recording their own pass.
+/// `akr complete`: evidence references, command passes, and manual signoffs.
+#[allow(clippy::too_many_arguments)]
 fn complete(
     session: &Session,
     context: &WriteContext,
     key: &str,
     checks: &[String],
     passes: &[String],
+    signoffs: &[String],
+    note: Option<&str>,
     partial: bool,
 ) -> Result<Output, EnvError> {
     let key = parse_key(key)?;
-    let checks = parse_checks(checks)?;
+    let mut checks = parse_checks(checks)?;
     let passes = parse_passes(session, passes)?;
+    let signoffs = parse_signoffs(signoffs, note)?;
     let commits: Vec<Commit> = passes.iter().map(|(_, commit)| commit.clone()).collect();
     ensure_commits_exist(session, &commits)?;
+    if !signoffs.is_empty() {
+        let signoff_refs = apply_signoffs(session, context, &key, &signoffs)?;
+        checks.extend(signoff_refs);
+    }
     render(
         session,
         akr_core::ops::complete_with_options(context, &key, &checks, &passes, partial),
     )
+}
+
+/// Parses `--signoff <check-id>[=<note>]` combined with optional `--note <text>`.
+pub fn parse_signoffs(
+    raw: &[String],
+    shared_note: Option<&str>,
+) -> Result<Vec<(String, String)>, EnvError> {
+    if raw.is_empty() && shared_note.is_some() {
+        return Err(EnvError::new(
+            "AKR-C004",
+            "--note on `akr complete` requires at least one --signoff <check-id>",
+        ));
+    }
+    let mut out = Vec::with_capacity(raw.len());
+    for text in raw {
+        let (id, inline_note) = match text.split_once('=') {
+            Some((id, note)) => (id.trim(), Some(note.trim())),
+            None => (text.trim(), None),
+        };
+        if id.is_empty() {
+            return Err(EnvError::new(
+                "AKR-C004",
+                format!("--signoff {text:?}: expected <check-id>[=<note>]"),
+            ));
+        }
+        let note = inline_note
+            .filter(|n| !n.is_empty())
+            .or_else(|| shared_note.map(str::trim).filter(|n| !n.is_empty()))
+            .ok_or_else(|| {
+                EnvError::new(
+                    "AKR-C003",
+                    format!(
+                        "--signoff {id}: requires a signoff note via --signoff {id}=\"<note>\" or --note \"<note>\""
+                    ),
+                )
+            })?;
+        out.push((id.to_owned(), note.to_owned()));
+    }
+    Ok(out)
+}
+
+/// Validates manual signoff requests, records one `method manual`, `result pass` evidence
+/// record per check, and returns `(check_id, @evidence/1)` pairs to pass to `complete`.
+pub fn apply_signoffs(
+    session: &Session,
+    context: &WriteContext,
+    key: &LogicalKey,
+    signoffs: &[(String, String)],
+) -> Result<Vec<(String, Reference)>, EnvError> {
+    let head = session
+        .ledger
+        .head(key)
+        .map_err(|error| EnvError::new("AKR-L001", error.to_string()))?;
+    if !matches!(head.kind, Kind::Milestone | Kind::Work) {
+        return Err(EnvError::new(
+            "AKR-T011",
+            format!("{} is a {}; only milestone and work records complete", head.id, head.kind),
+        ));
+    }
+    for (id, note) in signoffs {
+        let check = head
+            .acceptance
+            .as_ref()
+            .and_then(|acc| acc.checks.iter().find(|c| c.id.as_str() == id));
+        let Some(check) = check else {
+            return Err(EnvError::new(
+                "AKR-L012",
+                format!("{} has no acceptance check `{id}`", head.id),
+            )
+            .help(format!("`akr get {key}` lists its checks; --signoff names a manual check")));
+        };
+        if check.method != akr_core::model::CheckMethod::Manual {
+            return Err(EnvError::new(
+                "AKR-T013",
+                format!(
+                    "check `{id}` of {} is `method {}`; --signoff is only for `method manual` checks",
+                    head.id,
+                    check.method.name()
+                ),
+            )
+            .help(format!(
+                "use --pass {id} for a `command` check, or `akr evidence add` + --check {id}=<ref> for an `observation` check"
+            )));
+        }
+        if note.trim().is_empty() {
+            return Err(EnvError::new(
+                "AKR-C003",
+                format!("--signoff {id}: note must not be empty"),
+            ));
+        }
+    }
+
+    let commit = session
+        .commit
+        .clone()
+        .ok_or_else(|| missing_commit(session, false))?;
+    let namespace = key.namespace().to_owned();
+    let key_text = key.to_string();
+    let work_slug = akr_core::import::slug_of(&key_text);
+    let mut taken: std::collections::BTreeSet<String> = session
+        .ledger
+        .records()
+        .iter()
+        .map(|r| r.id.key.to_string())
+        .collect();
+
+    let mut records = Vec::with_capacity(signoffs.len());
+    let mut refs = Vec::with_capacity(signoffs.len());
+    for (id, note) in signoffs {
+        let check_slug = akr_core::import::slug_of(id);
+        let base = format!("{namespace}.evidence.signoff-{work_slug}-{check_slug}");
+        let mut candidate = base.clone();
+        let mut n = 1usize;
+        while taken.contains(&candidate) {
+            n += 1;
+            candidate = format!("{base}-{n}");
+        }
+        taken.insert(candidate.clone());
+        let ev_key = LogicalKey::parse(&candidate)
+            .map_err(|e| EnvError::new("AKR-C004", format!("invalid signoff evidence key: {e}")))?;
+        let ev_title = format!("Manual signoff for `{id}` on {key}");
+        let mut ev = akr_core::evidence::AddEvidence::new(
+            ev_key.clone(),
+            &ev_title,
+            EvidenceResult::Pass,
+            akr_core::model::CheckMethod::Manual,
+            commit.clone(),
+        )
+        .summary(note.clone());
+        if let Some(author) = &context.author {
+            ev.author = Some(author.clone());
+        }
+        let mut ev_record = ev.to_record();
+        ev_record.created_at = Some(session.today);
+        records.push(ev_record);
+        let reference = Reference::parse(&format!("@{ev_key}/1"))
+            .map_err(|e| EnvError::new("AKR-C004", e.to_string()))?;
+        refs.push((id.clone(), reference));
+    }
+
+    if let Err(refused) = akr_core::ops::propose_many(context, &records) {
+        return Err(EnvError::new(refused.code.as_str(), refused.message));
+    }
+    Ok(refs)
 }
 
 /// `--pass <check>[=<commit>]`, the commit defaulting to HEAD (D-048).
@@ -1532,6 +1776,7 @@ fn papercut_collate(
     about: &[String],
     all: bool,
     dry_run: bool,
+    close_source: bool,
 ) -> Result<Output, EnvError> {
     let scan_dir = match projects {
         Some(path) => path.to_path_buf(),
@@ -1695,6 +1940,21 @@ fn papercut_collate(
     );
     let key = akr_core::papercut::allocate_key(&session.ledger, namespace, &message)
         .map_err(|e| EnvError::new("AKR-C004", e.to_string()))?;
+    let source_targets: Vec<(std::path::PathBuf, String, LogicalKey)> = if close_source {
+        collate
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.workspace_root.clone(),
+                    entry.project.clone(),
+                    entry.key.clone(),
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let request = akr_core::papercut::collate::CollateRequest {
         source: collate.source,
         projects: entry_projects,
@@ -1716,6 +1976,84 @@ fn papercut_collate(
             Some(record),
         ),
     )?;
+    if close_source && !source_targets.is_empty() {
+        let mut closed_count = 0usize;
+        let mut close_errors: Vec<String> = Vec::new();
+        let mut by_root: std::collections::BTreeMap<std::path::PathBuf, (String, Vec<LogicalKey>)> =
+            std::collections::BTreeMap::new();
+        for (root, project, source_key) in source_targets {
+            by_root
+                .entry(root)
+                .or_insert_with(|| (project, Vec::new()))
+                .1
+                .push(source_key);
+        }
+        for (root, (project, keys)) in by_root {
+            let sister_global = crate::args::Global {
+                dir: root.clone(),
+                today: Some(session.today),
+                ..crate::args::Global::default()
+            };
+            match Session::open(&sister_global) {
+                Ok(sister_session) => {
+                    let sister_ctx = context_of(&sister_session);
+                    for source_key in keys {
+                        match sister_session.ledger.head(&source_key) {
+                            Ok(head) if head.get(ContentSlot::ClosedAt).is_none() => {
+                                let mut replacement = head.clone();
+                                replacement.content.insert(
+                                    ContentSlot::ClosedAt,
+                                    ContentValue::Date(session.today),
+                                );
+                                match akr_core::ops::revise_with_dispositions(
+                                    &sister_ctx,
+                                    &source_key,
+                                    ReviseMode::Auto,
+                                    &Edits {
+                                        replace_with: Some(Box::new(replacement)),
+                                        ..Edits::default()
+                                    },
+                                    &[],
+                                ) {
+                                    Ok(_) => closed_count += 1,
+                                    Err(err) => {
+                                        close_errors.push(format!(
+                                            "{project} {source_key}: {}",
+                                            err.message
+                                        ));
+                                    }
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(err) => {
+                                close_errors.push(format!("{project} {source_key}: {err}"));
+                            }
+                        }
+                    }
+                }
+                Err(err) => close_errors.push(format!("{project}: {err}")),
+            }
+        }
+        output.text.push_str(&format!(
+            "closed {closed_count} absorbed source papercut{} in sister workspaces\n",
+            if closed_count == 1 { "" } else { "s" }
+        ));
+        for err in &close_errors {
+            output.text.push_str(&format!("  warning: could not close {err}\n"));
+        }
+        if let Value::Object(fields) = &mut output.result {
+            fields.push((
+                "sources_closed".into(),
+                Value::integer(closed_count as i64),
+            ));
+            if !close_errors.is_empty() {
+                fields.push((
+                    "source_close_warnings".into(),
+                    Value::array(close_errors.into_iter().map(Value::string).collect()),
+                ));
+            }
+        }
+    }
     // The trailer goes on the successful path too, not only the empty one: the run that
     // absorbed something is exactly the run where "and here is what I did not absorb"
     // matters, because it is the one a reader will take as complete.

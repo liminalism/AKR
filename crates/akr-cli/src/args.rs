@@ -196,6 +196,8 @@ pub enum Command {
     View {
         /// The catalogue name.
         name: String,
+        /// For `papercuts`, hide external (`--about`) entries.
+        local_only: bool,
     },
     /// Retrieve one record.
     Get {
@@ -231,6 +233,8 @@ pub enum Command {
         stale_only: bool,
         /// Only at-risk records.
         at_risk_only: bool,
+        /// Only closure and signoff candidates.
+        closure_only: bool,
         /// Restrict to these kinds.
         kinds: Vec<String>,
     },
@@ -273,6 +277,8 @@ pub enum Command {
         slot: Option<String>,
         /// Maximum results.
         limit: Option<usize>,
+        /// Return every matching result without the default 20-result cap.
+        all: bool,
     },
     /// `akr export search --out <dir>`: the search projection as a DustRAG CEF corpus.
     ExportSearch {
@@ -540,6 +546,8 @@ pub enum Command {
         title: Option<String>,
         /// A file holding the record body.
         from: Option<PathBuf>,
+        /// Explicit opt-out reason when proposing a `work` record without acceptance checks.
+        no_acceptance: Option<String>,
     },
     /// `akr propose-many --from <file>`.
     ProposeMany {
@@ -560,6 +568,8 @@ pub enum Command {
         in_place: bool,
         /// Dispositions, for a revise that retires a sealed planning head.
         dispositions: Vec<String>,
+        /// Explicit opt-out reason when revising a `work` record to have no acceptance checks.
+        no_acceptance: Option<String>,
     },
     /// `akr supersede <key>`.
     Supersede {
@@ -582,6 +592,10 @@ pub enum Command {
         checks: Vec<String>,
         /// `check[=commit]`: command checks that record their own pass (D-048).
         passes: Vec<String>,
+        /// `check[=note]`: manual checks signed off directly (creates manual pass evidence).
+        signoffs: Vec<String>,
+        /// Shared signoff note for `--signoff <check>` without an inline `=<note>`.
+        note: Option<String>,
         /// Stamp passed checks onto the head without transitioning to `completed`.
         partial: bool,
     },
@@ -622,6 +636,11 @@ pub enum Command {
         /// Closure date; defaults to the workspace's input date.
         closed_at: Option<String>,
     },
+    /// `akr papercut reopen <key>`.
+    PapercutReopen {
+        /// The closed papercut to reopen.
+        key: String,
+    },
     /// `akr papercut reset`.
     PapercutReset {
         /// A directory of sibling workspaces to scan; defaults to siblings.
@@ -649,6 +668,8 @@ pub enum Command {
         all: bool,
         /// Report what would be absorbed and write nothing.
         dry_run: bool,
+        /// Also close absorbed papercuts in their source sister workspaces.
+        close_source: bool,
     },
     /// `akr evidence add <key>`.
     EvidenceAdd {
@@ -835,6 +856,7 @@ impl Command {
             Self::Trace { .. } => "trace".to_owned(),
             Self::Papercut { .. } => "papercut".to_owned(),
             Self::PapercutClose { .. } => "papercut close".to_owned(),
+            Self::PapercutReopen { .. } => "papercut reopen".to_owned(),
             Self::PapercutReset { .. } => "papercut reset".to_owned(),
             Self::PapercutCollate { .. } => "papercut collate".to_owned(),
             Self::EvidenceAdd { .. } => "evidence add".to_owned(),
@@ -1281,9 +1303,10 @@ fn parse_command(
             }
         }
         "view" => {
-            known_flags(&[])?;
+            known_flags(&["--local-only"])?;
             Command::View {
                 name: need(0, "a view name")?,
+                local_only: flag_set("--local-only"),
             }
         }
         "get" => {
@@ -1335,18 +1358,23 @@ fn parse_command(
             }
         }
         "review-queue" => {
-            known_flags(&["--stale-only", "--at-risk-only", "--kind"])?;
+            known_flags(&["--stale-only", "--at-risk-only", "--closure-only", "--kind"])?;
             let stale_only = flag_set("--stale-only");
             let at_risk_only = flag_set("--at-risk-only");
-            if stale_only && at_risk_only {
+            let closure_only = flag_set("--closure-only");
+            let active_filters = usize::from(stale_only)
+                + usize::from(at_risk_only)
+                + usize::from(closure_only);
+            if active_filters > 1 {
                 return Err(UsageError::new(
                     "AKR-C005",
-                    "--stale-only cannot be combined with --at-risk-only",
+                    "--stale-only, --at-risk-only, and --closure-only are mutually exclusive",
                 ));
             }
             Command::ReviewQueue {
                 stale_only,
                 at_risk_only,
+                closure_only,
                 kinds: repeated(tail, "--kind"),
             }
         }
@@ -1439,7 +1467,10 @@ fn parse_command(
             }
         }
         "search" => {
-            known_flags(&["--query", "--kind", "--state", "--slot", "--limit", "--fts"])?;
+            known_flags(&[
+                "--query", "--kind", "--state", "--slot", "--limit", "--all", "--fts",
+            ])?;
+            let all = flag_set("--all");
             let limit = match option_value(tail, "--limit") {
                 Some(text) => Some(text.parse().map_err(|_| {
                     UsageError::new(
@@ -1449,6 +1480,12 @@ fn parse_command(
                 })?),
                 None => None,
             };
+            if all && limit.is_some() {
+                return Err(UsageError::new(
+                    "AKR-C005",
+                    "--all and --limit are mutually exclusive",
+                ));
+            }
             let mut search_positionals = Vec::new();
             let mut index = 0;
             while index < tail.len() {
@@ -1489,6 +1526,7 @@ fn parse_command(
                 states,
                 slot,
                 limit,
+                all,
                 raw_fts: tail.iter().any(|a| a == "--fts"),
             }
         }
@@ -1528,12 +1566,13 @@ fn parse_command(
         },
         "propose" => {
             refuse_edit(tail)?;
-            known_flags(&["--kind", "--title", "--from"])?;
+            known_flags(&["--kind", "--title", "--from", "--no-acceptance"])?;
             Command::Propose {
                 key: need(0, "a key")?,
                 kind: option_value(tail, "--kind"),
                 title: option_value(tail, "--title"),
                 from: option_value(tail, "--from").map(PathBuf::from),
+                no_acceptance: option_value(tail, "--no-acceptance"),
             }
         }
         "propose-many" => {
@@ -1564,6 +1603,7 @@ fn parse_command(
                 "--title",
                 "--in-place",
                 "--disposition",
+                "--no-acceptance",
             ])?;
             Command::Revise {
                 key: need(0, "a key")?,
@@ -1572,6 +1612,7 @@ fn parse_command(
                 title: option_value(tail, "--title"),
                 in_place: flag_set("--in-place"),
                 dispositions: repeated(tail, "--disposition"),
+                no_acceptance: option_value(tail, "--no-acceptance"),
             }
         }
         "supersede" => {
@@ -1585,11 +1626,13 @@ fn parse_command(
             }
         }
         "complete" => {
-            known_flags(&["--check", "--pass", "--partial"])?;
+            known_flags(&["--check", "--pass", "--signoff", "--note", "--partial"])?;
             Command::Complete {
                 key: need(0, "a key")?,
                 checks: repeated(tail, "--check"),
                 passes: repeated(tail, "--pass"),
+                signoffs: repeated(tail, "--signoff"),
+                note: option_value(tail, "--note"),
                 partial: flag_set("--partial"),
             }
         }
@@ -1640,6 +1683,7 @@ fn parse_command(
                     "--about",
                     "--all",
                     "--dry-run",
+                    "--close-source",
                     "-m",
                     "--agent",
                 ])?;
@@ -1657,6 +1701,7 @@ fn parse_command(
                     about,
                     all,
                     dry_run: tail.iter().any(|a| a == "--dry-run"),
+                    close_source: tail.iter().any(|a| a == "--close-source"),
                 });
             }
             if first_positional == Some("close") {
@@ -1673,6 +1718,15 @@ fn parse_command(
                     key,
                     closed_at: option_value(tail, "--closed-at"),
                 });
+            }
+            if first_positional == Some("reopen") {
+                known_flags(&[])?;
+                let key = tail
+                    .iter()
+                    .find(|arg| !arg.starts_with('-') && arg.as_str() != "reopen")
+                    .cloned()
+                    .ok_or_else(|| UsageError::new("AKR-C003", "papercut reopen requires a key"))?;
+                return Ok(Command::PapercutReopen { key });
             }
             if first_positional == Some("reset") {
                 known_flags(&["--projects", "--namespace", "--dry-run"])?;
@@ -3193,11 +3247,14 @@ pub fn help_for(name: &str) -> Option<String> {
              including generated-view mismatches.\n"
         }
         "view" => {
-            "akr view <name>\n\
+            "akr view <name> [--local-only]\n\
              \n\
              Renders one view to stdout without writing it. Names, case-insensitive,\n\
-             with or without .md: roadmap, current-state, active-work, review-required,\n\
-             open-questions, decision-history.\n"
+             with or without .md: roadmap, outstanding-work, current-state, active-work,\n\
+             review-required, open-questions, decision-history, papercuts.\n\
+             \n\
+             FLAGS\n\
+             \x20   --local-only   for `papercuts`, hide external (`--about`) entries\n"
         }
         "get" => {
             "akr get <ref> [--history] [--relations] [--detail <level>]\n\
@@ -3217,7 +3274,7 @@ pub fn help_for(name: &str) -> Option<String> {
              \x20   --detail <level> summary, body (default), or canonical\n"
         }
         "search" => {
-            "akr search <query> [--query <query>] [--kind <kind> ...] [--state <state> ...] [--limit <n>]\n\
+            "akr search <query> [--query <query>] [--kind <kind> ...] [--state <state> ...] [--limit <n> | --all]\n\
              \n\
              Full-text search over live revisions, BM25-ranked. Filters apply before\n\
              ranking. Search ranks; it never authorises.\n\
@@ -3226,7 +3283,9 @@ pub fn help_for(name: &str) -> Option<String> {
              \x20   --query <query>    MCP-compatible alias for positional <query>\n\
              \x20   --kind <kind>      restrict to a kind; repeatable\n\
              \x20   --state <state>    restrict to a state; repeatable\n\
-             \x20   --limit <n>        maximum results\n"
+             \x20   --slot <name>      restrict to records whose named slot matches\n\
+             \x20   --limit <n>        maximum results (default 20)\n\
+             \x20   --all              return every matching result (no limit)\n"
         }
         "context" => {
             "akr context <key> | --goal <key> [--paths <glob> ...] [--budget <tokens>]\n\
@@ -3277,14 +3336,16 @@ pub fn help_for(name: &str) -> Option<String> {
              optional slots. Needs no workspace.\n"
         }
         "review-queue" => {
-            "akr review-queue [--stale-only] [--at-risk-only] [--kind <kind> ...]\n\
+            "akr review-queue [--stale-only | --at-risk-only | --closure-only] [--kind <kind> ...]\n\
              \n\
-             Lists stale records with their cause, then at-risk records by propagation\n\
-             depth. Exit 0 regardless of queue length; a non-empty queue is healthy.\n\
+             Lists stale records with their cause, at-risk records by propagation depth,\n\
+             and advisory closure/signoff candidates. Exit 0 regardless of queue length;\n\
+             a non-empty queue is healthy.\n\
              \n\
              FLAGS\n\
              \x20   --stale-only      only stale records\n\
              \x20   --at-risk-only    only at-risk records\n\
+             \x20   --closure-only    only closure, signoff, and acceptance-hygiene candidates\n\
              \x20   --kind <kind>     restrict to a kind; repeatable\n"
         }
         "lock" => {
@@ -3532,15 +3593,21 @@ pub fn help_for(name: &str) -> Option<String> {
              obsolete.\n"
         }
         "complete" => {
-            "akr complete <key> [--pass <id>[=<commit>] ...] [--check <id>=<evidence-ref> ...]\n\
+            "akr complete <key> [--partial] [--pass <id>[=<commit>] ...] [--check <id>=<evidence-ref> ...] [--signoff <id>[=<note>] ...] [--note <text>]\n\
              \n\
              Moves a milestone or work record to `completed`. Every acceptance check\n\
-             must be satisfied.\n\
+             must be satisfied unless `--partial` is given.\n\
              \n\
+             --partial stamps supplied --pass / --check / --signoff results onto the\n\
+             head without transitioning the record to `completed`, so incremental\n\
+             verification is recorded as checks pass rather than reconstructed later.\n\
              --pass is for a `method command` check whose command you ran and saw pass:\n\
              the check records the commit itself (HEAD unless you name one) and no\n\
              evidence record is written (D-048). It is refused for a manual or\n\
              observational check.\n\
+             --signoff is for a `method manual` check: it creates a `method manual`,\n\
+             `result pass` evidence record carrying the signoff note (inline after `=`\n\
+             or via `--note \"...\"`) and binds it to the check in one step.\n\
              --check cites an evidence record with result pass observed after the record\n\
              last changed (D-016) -- for a measurement, a captured artefact, or anything a\n\
              later reader will want to read. Evidence references are D-009 forms:\n\
@@ -3550,10 +3617,10 @@ pub fn help_for(name: &str) -> Option<String> {
              (V-019): complete or abandon the plan, then complete the milestone.\n"
         }
         "trace" => {
-            "akr trace <work-key> \"<why>\" [\"<why>\" ...]\n\
+            "akr trace <work-or-milestone-key> \"<why>\" [\"<why>\" ...]\n\
              \n\
-             Appends reasoning steps to a work record's trace, in place (D-047). No\n\
-             revision is minted and no acceptance check is put back in question, so it\n\
+             Appends reasoning steps to a work or milestone record's trace, in place (D-047).\n\
+             No revision is minted and no acceptance check is put back in question, so it\n\
              is cheap to do as the work proceeds.\n\
              \n\
              One entry is one reason or one dead end: why this approach, what the code\n\
@@ -3578,9 +3645,10 @@ pub fn help_for(name: &str) -> Option<String> {
             "akr papercut -m <agent> \"message\" [--about <subject>] [--namespace <ns>]\n\
              \x20                    [--observed-at <commit>]\n\
              akr papercut close <key> [--closed-at <YYYY-MM-DD>]\n\
+             akr papercut reopen <key>\n\
              akr papercut reset [--projects <dir>] [--namespace <ns>] [--dry-run]\n\
              akr papercut collate [--projects <dir>] [--about <subject>]... [--all]\n\
-             \x20                    [--namespace <ns>] [--dry-run]\n\
+             \x20                    [--namespace <ns>] [--dry-run] [--close-source]\n\
              \n\
              Logs a small friction hit while working — a tool call that missed and had\n\
              to be retried, a confusing setup step, a flaky command, a stale cache, a\n\
@@ -3597,12 +3665,16 @@ pub fn help_for(name: &str) -> Option<String> {
              `--about akr` on a papercut about AKR's own behaviour, hit while working\n\
              somewhere else. Absent means this project's own code or setup (D-033).\n\
              \n\
+             `reopen` clears `closed_at` in a new revision when a papercut was closed\n\
+             erroneously, preserving the closed revision in history.\n\
+             \n\
              `collate` reads the live papercut heads of every workspace under a scan\n\
              directory (default: the siblings of the workspace root) and gathers those\n\
              not already absorbed into one master papercut record, whose collated slot\n\
              is the dedup set for the next run (D-030). Sister projects are read, never\n\
-             written. It absorbs the ones aimed at this project by default; --about\n\
-             narrows to the subjects you name and --all takes everything.\n\
+             written unless `--close-source` is explicitly passed. It absorbs the ones\n\
+             aimed at this project by default; --about narrows to the subjects you name\n\
+             and --all takes everything.\n\
              \n\
              --about is repeatable and ignores case and punctuation, because one tool\n\
              is not one name: the subject on a papercut is whatever the agent that\n\

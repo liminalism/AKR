@@ -262,7 +262,16 @@ fn mcp_and_cli_revise_prune_the_same_historical_dispositions() {
         ("sys.work.parent", "parent.akr"),
         ("sys.work.child", "child.akr"),
     ] {
-        let run = example.run(&["propose", key, "--kind", "work", "--from", file]);
+        let run = example.run(&[
+            "propose",
+            key,
+            "--kind",
+            "work",
+            "--from",
+            file,
+            "--no-acceptance",
+            "test fixture",
+        ]);
         assert_eq!(run.code, 0, "{}", run.output());
     }
     let run = example.run(&[
@@ -1418,7 +1427,7 @@ fn propose_many_writes_connected_track_and_ordered_milestones_atomically() {
                 "key": "sys.work.launcher",
                 "kind": "work",
                 "title": "Launcher work",
-                "slots": { "intent": "Standing work for phased launcher work." }
+                "slots": { "intent": "Standing work for phased launcher work.", "note": "no_acceptance: test fixture" }
             },
             {
                 "key": "sys.milestone.phase-0",
@@ -1489,7 +1498,7 @@ fn propose_many_is_atomic_and_diagnoses_milestone_implements() {
                 "key": "sys.work.launcher",
                 "kind": "work",
                 "title": "Launcher work",
-                "slots": { "intent": "Standing work." }
+                "slots": { "intent": "Standing work.", "note": "no_acceptance: test fixture" }
             },
             {
                 "key": "sys.milestone.phase-0",

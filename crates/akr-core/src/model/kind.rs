@@ -309,8 +309,8 @@ impl Kind {
             (Self::Milestone | Self::Work | Self::Track, C::Note) => Some(
                 "Free-form operator commentary. Informational only; no validation consequence. Rendered by views for records in terminal states (D-026).",
             ),
-            (Self::Work, C::Trace) => Some(
-                "Reasoning steps, one short line each, appended as the work proceeds: why this approach, what the code as found forced, what was tried and dropped. Aim for 25 words an entry; 40 is the limit. Append with `akr trace`; never restate the diff (D-047).",
+            (Self::Work | Self::Milestone, C::Trace) => Some(
+                "Reasoning steps, one short line each, appended as the work or milestone proceeds: why this approach, what the code as found forced, what was tried and dropped. Aim for 25 words an entry; 40 is the limit. Append with `akr trace`; never restate the diff (D-047).",
             ),
             (Self::Papercut, C::About) => Some(
                 "What the friction was with, when that is not this project: a tool name such as `akr`. Absent means this project's own code or setup. `akr papercut collate --about <subject>` gathers the sisters' papercuts aimed at one subject (D-033).",
@@ -417,9 +417,9 @@ const PAPERCUT_SLOTS: &[ContentSlotSpec] = &[
     opt(C::Collated),
     opt(C::ClosedAt),
 ];
-const PLAN_SLOTS: &[ContentSlotSpec] = &[req(C::Intent), opt(C::Target), opt(C::Note)];
-// D-047: `trace` is the work record's reasoning trail. Milestones do not carry one — a
-// milestone is a set of checks, and the reasoning belongs to the work that meets them.
+// D-047: `trace` is the reasoning trail on work and milestone records.
+const PLAN_SLOTS: &[ContentSlotSpec] =
+    &[req(C::Intent), opt(C::Target), opt(C::Note), opt(C::Trace)];
 const WORK_SLOTS: &[ContentSlotSpec] =
     &[req(C::Intent), opt(C::Target), opt(C::Note), opt(C::Trace)];
 const TRACK_SLOTS: &[ContentSlotSpec] = &[req(C::Intent), opt(C::Cadence), opt(C::Note)];

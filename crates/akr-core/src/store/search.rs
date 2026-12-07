@@ -256,16 +256,26 @@ pub struct Request {
     pub kinds: Vec<String>,
     /// Restrict to these states. Empty means every state.
     pub states: Vec<String>,
-    /// Maximum results. `None` is the documented default of 20.
+    /// Maximum results. `None` is the documented default of 20; `Some(0)` means unbounded.
     pub limit: Option<usize>,
 }
 
-/// Runs a query against the cache at `path`.
+/// One page of search hits together with the total matching row count before `LIMIT`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchPage {
+    /// Ranked hits returned for this request.
+    pub hits: Vec<Hit>,
+    /// Total matching rows across the query (may exceed `hits.len()` when limited).
+    pub total: usize,
+}
+
+/// Runs a query against the cache at `path`, returning both the bounded hits and the
+/// total number of matching rows.
 ///
 /// # Errors
 /// `AKR-I022` when the cache carries no full-text table, `AKR-X031` when the engine
 /// rejects the query, and `AKR-I001` when the cache cannot be read at all.
-pub fn search(path: &Path, request: &Request) -> Result<Vec<Hit>, IndexError> {
+pub fn search_page(path: &Path, request: &Request) -> Result<SearchPage, IndexError> {
     if !path.exists() {
         return Err(IndexError::new(
             codes::I031,
@@ -288,7 +298,11 @@ pub fn search(path: &Path, request: &Request) -> Result<Vec<Hit>, IndexError> {
         ));
     }
 
-    let limit = request.limit.unwrap_or(20).min(100);
+    let limit = match request.limit {
+        None => Some(20usize),
+        Some(0) => None,
+        Some(n) => Some(n),
+    };
     let expression = if request.raw_fts {
         request.query.clone()
     } else {
@@ -296,35 +310,29 @@ pub fn search(path: &Path, request: &Request) -> Result<Vec<Hit>, IndexError> {
     };
     let listing = request.query.trim().is_empty() && !request.raw_fts;
     if expression.trim().is_empty() && !listing {
-        return Ok(Vec::new());
+        return Ok(SearchPage {
+            hits: Vec::new(),
+            total: 0,
+        });
     }
-    let mut sql = if listing {
-        String::from(
-            "SELECT key, rev, kind, state, title, 0.0 AS score FROM records_fts WHERE 1 = 1",
-        )
+    let mut where_clause = if listing {
+        String::from("WHERE 1 = 1")
     } else {
-        String::from(
-            "SELECT key, rev, kind, state, title, bm25(records_fts) AS score \
-         FROM records_fts WHERE records_fts MATCH ?1",
-        )
+        String::from("WHERE records_fts MATCH ?1")
     };
     let first_parameter = if listing { 1 } else { 2 };
     if !request.kinds.is_empty() {
-        sql.push_str(&format!(
+        where_clause.push_str(&format!(
             " AND kind IN ({})",
             placeholders(request.kinds.len(), first_parameter)
         ));
     }
     if !request.states.is_empty() {
-        sql.push_str(&format!(
+        where_clause.push_str(&format!(
             " AND state IN ({})",
             placeholders(request.states.len(), first_parameter + request.kinds.len())
         ));
     }
-    // Ascending, because FTS5's bm25 is more negative the better the match. The key
-    // tiebreak is what makes this a total order.
-    sql.push_str(" ORDER BY score ASC, key ASC LIMIT ");
-    sql.push_str(&limit.to_string());
 
     let mut bound: Vec<&dyn rusqlite::ToSql> = if listing {
         Vec::new()
@@ -336,6 +344,29 @@ pub fn search(path: &Path, request: &Request) -> Result<Vec<Hit>, IndexError> {
     }
     for state in &request.states {
         bound.push(state);
+    }
+
+    let count_sql = format!("SELECT count(*) FROM records_fts {where_clause}");
+    let total: usize = connection
+        .query_row(&count_sql, bound.as_slice(), |row| row.get::<_, i64>(0))
+        .map_err(|error| query_error(&error))?
+        .try_into()
+        .unwrap_or(0);
+
+    let mut sql = if listing {
+        format!("SELECT key, rev, kind, state, title, 0.0 AS score FROM records_fts {where_clause}")
+    } else {
+        format!(
+            "SELECT key, rev, kind, state, title, bm25(records_fts) AS score \
+             FROM records_fts {where_clause}"
+        )
+    };
+    // Ascending, because FTS5's bm25 is more negative the better the match. The key
+    // tiebreak is what makes this a total order.
+    sql.push_str(" ORDER BY score ASC, key ASC");
+    if let Some(max) = limit {
+        sql.push_str(" LIMIT ");
+        sql.push_str(&max.to_string());
     }
 
     let mut statement = connection
@@ -358,7 +389,16 @@ pub fn search(path: &Path, request: &Request) -> Result<Vec<Hit>, IndexError> {
     for row in rows {
         hits.push(row.map_err(|error| query_error(&error))?);
     }
-    Ok(hits)
+    Ok(SearchPage { hits, total })
+}
+
+/// Runs a query against the cache at `path`.
+///
+/// # Errors
+/// `AKR-I022` when the cache carries no full-text table, `AKR-X031` when the engine
+/// rejects the query, and `AKR-I001` when the cache cannot be read at all.
+pub fn search(path: &Path, request: &Request) -> Result<Vec<Hit>, IndexError> {
+    search_page(path, request).map(|page| page.hits)
 }
 
 /// A query the engine would not take is the caller's fault, not the cache's.

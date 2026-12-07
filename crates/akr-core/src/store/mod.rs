@@ -36,9 +36,9 @@ mod sources;
 pub use populate::{SearchRow, search_rows};
 #[cfg(feature = "fts5")]
 pub use search::{
-    Hit, Request, SEARCH_SCHEMA_VERSION, SEARCH_SQL, SearchStamp, SearchStats,
+    Hit, Request, SEARCH_SCHEMA_VERSION, SEARCH_SQL, SearchPage, SearchStamp, SearchStats,
     escape_query as escape_record_query, search, search_cache_current, search_cache_path,
-    sync as sync_search,
+    search_page, sync as sync_search,
 };
 #[cfg(feature = "fts5")]
 pub use sources::{

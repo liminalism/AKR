@@ -17,6 +17,8 @@ mod support;
 mod build_cache;
 #[path = "change_protocol.rs"]
 mod change_protocol;
+#[path = "closure_and_reconciliation.rs"]
+mod closure_and_reconciliation;
 #[path = "commands.rs"]
 mod commands;
 #[path = "config.rs"]
@@ -112,7 +114,16 @@ fn revising_a_successor_prunes_dispositions_from_an_older_plan_revision() {
         ("sys.work.parent", "parent.akr"),
         ("sys.work.child", "child.akr"),
     ] {
-        let run = example.run(&["propose", key, "--kind", "work", "--from", file]);
+        let run = example.run(&[
+            "propose",
+            key,
+            "--kind",
+            "work",
+            "--from",
+            file,
+            "--no-acceptance",
+            "test fixture",
+        ]);
         assert_eq!(run.code, 0, "{}", run.output());
     }
     let run = example.run(&[
@@ -260,6 +271,7 @@ fn refused_writes_leave_the_workspace_byte_identical() {
 record sys.work.good/1 : work {
     title \"Good work\"
     intent \"Should roll back on sibling failure.\"
+    note \"no_acceptance: test fixture\"
 }
 
 record sys.milestone.bad/1 : milestone {
@@ -631,6 +643,7 @@ fn propose_many_writes_connected_records_in_one_pass() {
 record sys.work.phased/1 : work {
     title \"Phased work\"
     intent \"Coordinate phased milestones.\"
+    note \"no_acceptance: test fixture\"
 }
 
 record sys.milestone.phase-0/1 : milestone {
@@ -2190,7 +2203,7 @@ fn propose_many_accepts_json_and_bom_crlf_and_rejects_illegal_observation_state(
 
     // 1. UTF-8 BOM + CRLF on `--from` overlay works cleanly.
     let bom_crlf =
-        "\u{feff}state active\r\nintent \"\"\"\r\n    BOM and CRLF overlay.\r\n\"\"\"\r\n";
+        "\u{feff}state active\r\nintent \"\"\"\r\n    BOM and CRLF overlay.\r\n\"\"\"\r\nnote \"no_acceptance: test fixture\"\r\n";
     example.write_file("bom.akr", bom_crlf);
     let ok = example.run(&[
         "propose",
@@ -2206,7 +2219,7 @@ fn propose_many_accepts_json_and_bom_crlf_and_rejects_illegal_observation_state(
 
     // 2. MCP JSON format in `propose-many --from batch.json`.
     let json_batch = format!(
-        r#"{{"records":[{{"key":"sys.work.json-one","kind":"work","title":"JSON One","slots":{{"intent":"First via JSON."}}}},{{"key":"sys.obs.json-two","kind":"observation","title":"JSON Two","slots":{{"statement":"Observed via JSON.","method":"manual","observed_at":"{head}"}}}}]}}"#
+        r#"{{"records":[{{"key":"sys.work.json-one","kind":"work","title":"JSON One","slots":{{"intent":"First via JSON.","note":"no_acceptance: test fixture"}}}},{{"key":"sys.obs.json-two","kind":"observation","title":"JSON Two","slots":{{"statement":"Observed via JSON.","method":"manual","observed_at":"{head}"}}}}]}}"#
     );
     example.write_file("batch.json", &json_batch);
     let batch_ok = example.run(&["propose-many", "--from", "batch.json"]);

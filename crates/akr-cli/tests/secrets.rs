@@ -40,6 +40,8 @@ fn private_developer_and_public_clone_workflows() {
         "work",
         "--from",
         ".agent/scratch/proposal.akr",
+        "--no-acceptance",
+        "test fixture",
     ]);
     assert_eq!(proposed.code, 0, "{}", proposed.output());
     assert_eq!(example.run(&["build"]).code, 0);

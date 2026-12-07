@@ -197,6 +197,10 @@ fn every_supersede_refusal_writes_nothing() {
         akr_core::model::ContentSlot::Intent,
         akr_core::model::ContentValue::prose("A plan with one child."),
     );
+    plan.content.insert(
+        akr_core::model::ContentSlot::Note,
+        akr_core::model::ContentValue::prose("no_acceptance: test fixture"),
+    );
     ops::propose(
         &context,
         &key("sys.work.atomic-plan"),
@@ -213,6 +217,10 @@ fn every_supersede_refusal_writes_nothing() {
     child.content.insert(
         akr_core::model::ContentSlot::Intent,
         akr_core::model::ContentValue::prose("A child pinned to revision 1."),
+    );
+    child.content.insert(
+        akr_core::model::ContentSlot::Note,
+        akr_core::model::ContentValue::prose("no_acceptance: test fixture"),
     );
     ops::propose(
         &context,

@@ -25,7 +25,8 @@ shell:
 | `knowledge.propose` / `knowledge.revise` | `akr propose <key> --from <file>` / `akr revise <key> --from <file>` |
 | `knowledge.supersede` / `knowledge.complete` | `akr supersede <key>` / `akr complete <key>` |
 | `knowledge.evidence_add` / `knowledge.evidence_add_many` | `akr evidence add <key>` / `akr evidence add-many --from <file>` |
-| `knowledge.papercut` | `akr papercut -m <agent> "<message>"` |
+| `knowledge.papercut` / `knowledge.papercut_reopen` | `akr papercut -m <agent> "<message>"` / `akr papercut reopen <key>` |
+| `knowledge.review_queue` | `akr review-queue [--stale-only \| --at-risk-only \| --closure-only]` |
 | `knowledge.handoff_*` | `akr handoff create`, `list`, `open`, `expand`, `reveal`, `verify`, `discard` |
 | `knowledge.validate` | `akr check`, or `akr validate` under the same name |
 | `knowledge.config_get` / `knowledge.config_edit` | `akr config show` / `akr config set --from <file>`, `akr config untracked add|remove <glob>` |
@@ -92,8 +93,8 @@ what the user asked, what you found in the code as it stood, and why that led to
 did. Explain in proportion to the expected impact of a change, not its line count. Never
 restate a diff — git has it.
 
-- A step of work, a reason, a dead end: `knowledge.trace` on the work record
-  (`akr trace <work> "<why>"`). One line each, about 25 words (40 is refused), appended
+- A step of work, a reason, a dead end: `knowledge.trace` on the work or milestone record
+  (`akr trace <key> "<why>"`). One line each, about 25 words (40 is refused), appended
   in place as you go — no revision, nothing reopened (D-047).
 - A choice that binds the project: a `decision`, whose `context` says what forced it and
   what was rejected.
@@ -102,17 +103,24 @@ restate a diff — git has it.
 - A line of code: a comment beside it, never a record.
 
 **When something becomes durable**
-- New knowledge: `knowledge.propose`. Observations need `observed_at` and, if they can
-  go out of date, `watches`.
+- New knowledge: `knowledge.propose`. New live `work` records require an `acceptance`
+  block or an explicit opt-out (`--no-acceptance "<reason>"` / MCP `no_acceptance`) for
+  exploratory work. Observations need `observed_at` and, if they can go out of date,
+  `watches`.
 - Changed knowledge: `knowledge.revise`. Never edit a `.akr` file directly, and never
   edit a record that is not `proposed`.
 - Replacing a plan: `knowledge.supersede`, with a disposition for every unfinished
   child. The tool will list them; answer each one.
-- Finishing work: `knowledge.complete`. A `command` check you ran and saw pass records
-  itself — `"checks": {"<id>": {"passed_at": "HEAD"}}`, or `akr complete <key> --pass
-  <id>` — and needs no evidence record (D-048). Use `knowledge.evidence_add` for a
-  measurement, a failure, an artefact or a manual observation, and cite it from the
-  check. Evidence records state what was observed; they never state what they verify. An `artifact` may not
+- Incremental & finished work: `knowledge.complete`. Stamp passing checks as you go with
+  `--partial` (MCP: `partial: true`) so completion is never reconstructed later. A
+  `command` check you ran and saw pass records itself — `"checks": {"<id>": {"passed_at":
+  "HEAD"}}`, or `akr complete <key> --pass <id>` — and needs no evidence record (D-048).
+  A `manual` check signs off in one step with `akr complete <key> --signoff <id> --note
+  "<verified>"` (MCP: `"checks": {"<id>": {"signoff": "<note>"}}`). Use
+  `knowledge.evidence_add` for a measurement, a failure, or an artefact, and cite it from
+  the check. Before handoff, check `akr review-queue --closure-only`
+  (`knowledge.review_queue` with `closure_only: true`) for ready-to-complete or
+  human-signoff items. Evidence records state what was observed; they never state what they verify. An `artifact` may not
   be a path under `.agent/scratch` (`AKR-T023`, V-025 — on every route that writes an
   evidence record, not just `evidence_add`): scratch is pruned on an ordinary handoff,
   so a citation into it is a verified claim that quietly loses its backing. Move the

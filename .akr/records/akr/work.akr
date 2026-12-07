@@ -533,6 +533,55 @@ record akr.work.change-delta-counts-the-index/1 : work {
     }
 }
 
+record akr.work.closure-discipline-and-reconciliation-tooling/1 : work {
+    title "Closure discipline, acceptance hygiene, and reconciliation tooling"
+    state completed
+    intent """
+        Implement the agreed AKR improvements from the 23-repo ledger audit:
+        (1) fix `akr complete --partial` help and promotion, add `akr papercut reopen`,
+        allow `trace` on milestones, expose `akr search` total-count/truncation and `--all`,
+        degrade per-record build failures where safe with clearer AKR-T023 repair guidance,
+        and split local vs external papercut views with opt-in `collate --close-source`;
+        (2) enforce a non-retroactive write-time acceptance gate on `work` propose/revise
+        with an explicit opt-out and add ergonomic `--signoff` for manual checks;
+        (3) extend `akr review-queue` / `REVIEW-REQUIRED.md` / `akr start` / `OUTSTANDING-WORK.md`
+        and pre-commit/prepare hooks with advisory closure candidates and manual-signoff queues;
+        (4) update `scripts/agent-section.md` and deploy via `scripts/setup-akr-mcp.ps1`.
+        """
+    trace [
+        "Enforced non-retroactive work acceptance gate at propose/revise with explicit opt-out and added ergonomic --signoff for manual checks.",
+        "Extended review-queue, REVIEW-REQUIRED, OUTSTANDING-WORK, start, MCP, and pre-commit hook with advisory closure and human-signoff signals.",
+        "Added papercut reopen, local-only view, collate --close-source, milestone trace, search truncation/all, and refreshed global agent instructions."
+    ]
+    acceptance {
+        check clippy-clean {
+            statement """
+                Workspace clippy passes without new warnings
+                """
+            method command
+            command "cargo clippy -p akr-core -p akr-cli -p akr-mcp --all-targets"
+            passed_at git:c512f147323500f8df096f5033f912f9711b81b5
+        }
+        check ledger-valid {
+            statement """
+                AKR own ledger builds and validates cleanly
+                """
+            method command
+            command "akr check"
+            passed_at git:c512f147323500f8df096f5033f912f9711b81b5
+        }
+        check workspace-tests {
+            statement """
+                Workspace tests pass across akr-core, akr-cli, and akr-mcp
+                """
+            method command
+            command "cargo test -p akr-core -p akr-cli -p akr-mcp"
+            passed_at git:c512f147323500f8df096f5033f912f9711b81b5
+        }
+    }
+    author "dk"
+}
+
 record akr.work.commit-rewrite-equivalence/1 : work {
     title "Preserve freshness across declared Git history rewrites"
     state superseded
@@ -2790,7 +2839,7 @@ record akr.work.papercuts-2026-08-29/4 : work {
 
 record akr.work.per-record-build-degradation/1 : work {
     title "Degrade build per record instead of halting all views"
-    state proposed
+    state completed
     intent """
         Degrade akr build per record instead of halting all views on any fatal. One
         unrelated fatal (e.g. a V-020 in a record the session never touched) currently
@@ -2798,6 +2847,9 @@ record akr.work.per-record-build-degradation/1 : work {
         stage0-shared case). Emit what renders and report what does not, so a per-record
         failure stops being a whole-ledger outage. From the 2026-10-06 collated triage.
         """
+    trace [
+        "Degraded akr build to refresh docs/generated views on per-record fatals when parsing succeeds while leaving akr.lock uncertified and exiting 1."
+    ]
     derived_from [ @akr.papercut.collated-15-papercuts-from-evidence-intake ]
 }
 

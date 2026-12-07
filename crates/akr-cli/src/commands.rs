@@ -263,7 +263,7 @@ fn dispatch(session: &mut Session, command: &Command) -> Result<Output, EnvError
         } => scratch_keep(session, name, reason.as_deref(), *forget),
         Command::Build { check } => build(session, *check),
         Command::Fmt { check, paths } => crate::fmt::run(session, *check, paths),
-        Command::View { name } => view(session, name),
+        Command::View { name, local_only } => view(session, name, *local_only),
         Command::Get {
             reference,
             history,
@@ -278,8 +278,9 @@ fn dispatch(session: &mut Session, command: &Command) -> Result<Output, EnvError
         Command::ReviewQueue {
             stale_only,
             at_risk_only,
+            closure_only,
             kinds,
-        } => review_queue(session, *stale_only, *at_risk_only, kinds),
+        } => review_queue(session, *stale_only, *at_risk_only, *closure_only, kinds),
         Command::Lock { check } => lock(session, *check),
         Command::Context {
             goal,
@@ -306,6 +307,7 @@ fn dispatch(session: &mut Session, command: &Command) -> Result<Output, EnvError
             states,
             slot,
             limit,
+            all,
         } => search(
             session,
             query,
@@ -314,6 +316,7 @@ fn dispatch(session: &mut Session, command: &Command) -> Result<Output, EnvError
             states,
             slot.as_deref(),
             *limit,
+            *all,
         ),
         Command::Import {
             path,
@@ -490,6 +493,7 @@ fn dispatch(session: &mut Session, command: &Command) -> Result<Output, EnvError
         | Command::Trace { .. }
         | Command::Papercut { .. }
         | Command::PapercutClose { .. }
+        | Command::PapercutReopen { .. }
         | Command::PapercutReset { .. }
         | Command::PapercutCollate { .. }
         | Command::EvidenceAdd { .. }
@@ -1657,7 +1661,23 @@ pub(crate) fn build(session: &mut Session, check: bool) -> Result<Output, EnvErr
         .filter(|d| is_fatal(d, session.global.profile))
         .count();
     if fatal > 0 {
-        let (rendered, _) = report(&filtered, &session.sources, session.global.profile);
+        let (mut rendered, _) = report(&filtered, &session.sources, session.global.profile);
+        // Per-record degradation (`@akr.work.per-record-build-degradation/1`): when the
+        // ledger parsed cleanly and only record-level diagnostics failed, still refresh
+        // the generated views so one unrelated broken record (e.g. a gone scratch
+        // citation or stale V-020) does not halt every view. `akr.lock` and the cache are
+        // deliberately NOT updated so an invalid ledger is never certified clean.
+        if session.parse_diagnostics.is_empty() {
+            let freshness = session.freshness(&queue);
+            let context = akr_core::render::RenderContext::new(&model, &freshness);
+            if let Ok(written) = write_views(&session.view_dir(), context) {
+                rendered.push_str(&format!(
+                    "degraded build: wrote docs/generated/ ({} views, {} changed) despite {fatal} fatal diagnostic(s); akr.lock not updated\n",
+                    View::ALL.len(),
+                    written.len()
+                ));
+            }
+        }
         return Ok(Output::text(rendered).with_diagnostics(filtered, Exit::Diagnostics));
     }
 
@@ -1886,7 +1906,7 @@ pub(crate) fn source_index_build(
 // view, get, why-current
 // -------------------------------------------------------------------------------------
 
-fn view(session: &Session, name: &str) -> Result<Output, EnvError> {
+fn view(session: &Session, name: &str, local_only: bool) -> Result<Output, EnvError> {
     let Some(view) = View::from_name(name) else {
         return Err(EnvError::new(
             "AKR-E003",
@@ -1900,13 +1920,25 @@ fn view(session: &Session, name: &str) -> Result<Output, EnvError> {
             ),
         ));
     };
+    if local_only && view != View::Papercuts {
+        return Err(EnvError::new(
+            "AKR-C004",
+            format!("--local-only is only valid for the `papercuts` view, not `{}`", view.name()),
+        ));
+    }
     let model = session.resolve();
     let queue = session.review_queue();
     let freshness = session.freshness(&queue);
     let context = akr_core::render::RenderContext::new(&model, &freshness);
     // Every view renders `Some`, except `PAPERCUTS.md`, which is emitted only once the
     // ledger holds a papercut (D-027).
-    let Some(text) = render(view, context) else {
+    let rendered = if local_only {
+        akr_core::render::render_papercuts_filtered(context, true)
+            .map(|text| akr_core::secrets::redact(&text))
+    } else {
+        render(view, context)
+    };
+    let Some(text) = rendered else {
         return Err(EnvError::new(
             "AKR-E003",
             "no papercuts logged; PAPERCUTS.md is emitted once one exists (D-027)",
@@ -2895,10 +2927,12 @@ fn review_queue(
     session: &Session,
     stale_only: bool,
     at_risk_only: bool,
+    closure_only: bool,
     kinds: &[String],
 ) -> Result<Output, EnvError> {
     let ledger = &session.ledger;
     let queue = session.review_queue();
+    let model = session.resolve();
     let wanted: Vec<Kind> = kinds.iter().filter_map(|k| Kind::from_name(k)).collect();
     let keep = |id: &RevisionId| {
         wanted.is_empty()
@@ -2907,16 +2941,28 @@ fn review_queue(
                 .is_some_and(|record| wanted.contains(&record.kind))
     };
 
+    let show_stale = !at_risk_only && !closure_only;
+    let show_at_risk = !stale_only && !closure_only;
+    let show_closure = !stale_only && !at_risk_only;
+
     let stale: Vec<_> = queue
         .stale
         .iter()
-        .filter(|s| !at_risk_only && keep(&s.id))
+        .filter(|s| show_stale && keep(&s.id))
         .collect();
     let at_risk: Vec<_> = queue
         .at_risk
         .iter()
-        .filter(|r| !stale_only && keep(&r.id))
+        .filter(|r| show_at_risk && keep(&r.id))
         .collect();
+    let closure: Vec<_> = if show_closure {
+        akr_core::freshness::closure_candidates(&model)
+            .into_iter()
+            .filter(|c| (closure_only || c.reason.is_actionable()) && keep(&c.id))
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     let mut text = format!(
         "review queue at {}, today {}\n",
@@ -2927,7 +2973,7 @@ fn review_queue(
         session.today
     );
 
-    if !at_risk_only {
+    if show_stale {
         prime_distance_notes(session, &stale);
         text.push_str(&format!("\nSTALE ({})\n", stale.len()));
         let id_width = width(stale.iter().map(|s| s.id.to_string().len()), 3);
@@ -3002,7 +3048,7 @@ fn review_queue(
             }
         }
     }
-    if !stale_only {
+    if show_at_risk {
         text.push_str(&format!("\nAT RISK ({})\n", at_risk.len()));
         let id_width = width(at_risk.iter().map(|r| r.id.to_string().len()), 3);
         let kind_width = width(
@@ -3024,18 +3070,41 @@ fn review_queue(
             text.push_str(&via_lines(&entry.via, &entry.path, 13));
         }
     }
+    if closure_only || (show_closure && !closure.is_empty()) {
+        text.push_str(&format!("\nCLOSURE CANDIDATES ({})\n", closure.len()));
+        let id_width = width(closure.iter().map(|c| c.id.to_string().len()), 3);
+        let kind_width = width(closure.iter().map(|c| c.kind.name().len()), 2);
+        for candidate in &closure {
+            text.push_str(&format!(
+                "\n  {:<id_width$}{:<kind_width$}{}\n",
+                candidate.id.to_string(),
+                candidate.kind.name(),
+                candidate.state.name()
+            ));
+            text.push_str(&format!(
+                "      signal     {} ({})\n",
+                candidate.reason.summary(),
+                candidate.reason.code()
+            ));
+            text.push_str(&format!("      next       {}\n", candidate.hint));
+        }
+    }
     let mut summary = Vec::new();
-    if !at_risk_only {
+    if show_stale {
         summary.push(format!("{} stale", stale.len()));
     }
-    if !stale_only {
+    if show_at_risk {
         summary.push(format!("{} at risk", at_risk.len()));
         if let Some(depth) = at_risk.iter().map(|r| r.depth).max() {
             summary.push(format!("maximum propagation depth {depth}"));
         }
     }
+    if closure_only || (show_closure && !closure.is_empty()) {
+        summary.push(format!("{} closure candidates", closure.len()));
+    }
     text.push_str(&format!("\n{}\n", summary.join(", ")));
 
+    let closure_json: Vec<Value> = closure.iter().map(closure_candidate_json).collect();
     let result = Value::object(vec![
         ("today", Value::string(session.today.to_string())),
         (
@@ -3046,11 +3115,13 @@ fn review_queue(
             "at_risk",
             Value::array(at_risk.iter().map(|r| at_risk_json(session, r)).collect()),
         ),
+        ("closure_candidates", Value::array(closure_json)),
         (
             "counts",
             Value::object(vec![
                 ("stale", Value::integer(stale.len() as i64)),
                 ("at_risk", Value::integer(at_risk.len() as i64)),
+                ("closure_candidates", Value::integer(closure.len() as i64)),
                 (
                     "max_depth",
                     Value::integer(at_risk.iter().map(|r| r.depth).max().unwrap_or(0) as i64),
@@ -3060,6 +3131,20 @@ fn review_queue(
     ]);
     // Exit 0 regardless of queue length: a non-empty queue is normal and healthy.
     Ok(Output::text(text).with_result(result))
+}
+
+fn closure_candidate_json(candidate: &akr_core::freshness::ClosureCandidate) -> Value {
+    Value::object(vec![
+        ("id", Value::string(candidate.id.to_string())),
+        ("key", Value::string(candidate.id.key.to_string())),
+        ("kind", Value::string(candidate.kind.name())),
+        ("state", Value::string(candidate.state.name())),
+        ("title", Value::string(candidate.title.clone())),
+        ("reason", Value::string(candidate.reason.code())),
+        ("summary", Value::string(candidate.reason.summary())),
+        ("actionable", Value::bool(candidate.reason.is_actionable())),
+        ("hint", Value::string(candidate.hint.clone())),
+    ])
 }
 
 /// Counts every [`distance_note`] range in one walk, rather than one `rev-list` each.
@@ -3446,6 +3531,7 @@ fn search_index_build(_session: &Session) -> Result<(), EnvError> {
 }
 
 #[cfg(feature = "fts5")]
+#[allow(clippy::too_many_arguments)]
 fn search(
     session: &mut Session,
     query: &str,
@@ -3454,13 +3540,18 @@ fn search(
     states: &[String],
     slot: Option<&str>,
     limit: Option<usize>,
+    all: bool,
 ) -> Result<Output, EnvError> {
     let effective_query = if !raw_fts && query.trim() == "*" {
         ""
     } else {
         query
     };
-    let fetch_limit = if slot.is_some() { Some(100) } else { limit };
+    let fetch_limit = if slot.is_some() || all {
+        Some(0)
+    } else {
+        limit
+    };
     let request = akr_core::store::Request {
         query: effective_query.to_owned(),
         raw_fts,
@@ -3470,9 +3561,10 @@ fn search(
     };
     let path = akr_core::store::search_cache_path(&session.akr_dir);
     ensure_search_index(session, &path)?;
-    let mut hits = akr_core::store::search(&path, &request)
+    let page = akr_core::store::search_page(&path, &request)
         .map_err(|error| EnvError::new(error.code.as_str(), error.message))?;
-    if let Some(slot_name) = slot {
+    let mut hits = page.hits;
+    let total_count = if let Some(slot_name) = slot {
         let needle = effective_query.trim().to_ascii_lowercase();
         let wanted_slot = akr_core::model::ContentSlot::from_name(slot_name);
         hits.retain(|hit| {
@@ -3484,10 +3576,16 @@ fn search(
             };
             slot_matches(record, slot_name, wanted_slot, &needle)
         });
-        if let Some(max) = limit {
-            hits.truncate(max);
+        let matched = hits.len();
+        if !all {
+            let cap = limit.unwrap_or(20);
+            hits.truncate(cap);
         }
-    }
+        matched
+    } else {
+        page.total
+    };
+    let truncated = total_count > hits.len();
 
     // Columns are padded to the widest cell, as `docs/07-cli.md` §6 shows them. Results are
     // read down the page rather than across, and ragged columns make that work.
@@ -3508,11 +3606,20 @@ fn search(
             hit.score, reference[index], kinds[index], states[index], hit.title
         ));
     }
-    text.push_str(&format!(
-        "{} result{}\n",
-        hits.len(),
-        if hits.len() == 1 { "" } else { "s" }
-    ));
+    if truncated {
+        text.push_str(&format!(
+            "{} of {} results (truncated; pass --all or --limit {})\n",
+            hits.len(),
+            total_count,
+            total_count
+        ));
+    } else {
+        text.push_str(&format!(
+            "{} result{}\n",
+            hits.len(),
+            if hits.len() == 1 { "" } else { "s" }
+        ));
+    }
     if hits.is_empty() {
         text.push_str("help: use an empty query to list heads with these filters; widen --kind/--state or try fewer search terms\n");
     }
@@ -3534,6 +3641,8 @@ fn search(
         ("query", Value::string(query.to_owned())),
         ("results", Value::array(results)),
         ("count", Value::integer(hits.len() as i64)),
+        ("total_count", Value::integer(total_count as i64)),
+        ("truncated", Value::bool(truncated)),
         ("index_stale", Value::bool(false)),
         ("cache_stale", Value::bool(false)),
         ("backend", Value::string("fts_index")),
@@ -3569,7 +3678,15 @@ fn start(
             &[],
             None,
             None,
+            false,
         )?
+    };
+    let actionable_closure: Vec<_> = {
+        let model = session.resolve();
+        akr_core::freshness::closure_candidates(&model)
+            .into_iter()
+            .filter(|c| c.reason.is_actionable())
+            .collect()
     };
     Ok(finish_start(
         output,
@@ -3578,6 +3695,7 @@ fn start(
         paths,
         budget,
         handoff,
+        &actionable_closure,
     ))
 }
 
@@ -3588,6 +3706,7 @@ fn finish_start(
     paths: &[akr_core::model::Glob],
     budget: Option<usize>,
     handoff: crate::handoff::Handoff,
+    closure_candidates: &[akr_core::freshness::ClosureCandidate],
 ) -> Output {
     let results = output
         .result
@@ -3696,6 +3815,37 @@ fn finish_start(
             ));
         }
         fields.push(("handoff".into(), handoff.value));
+        if !closure_candidates.is_empty() {
+            let shown = closure_candidates.len().min(5);
+            output.text.push_str(&format!(
+                "\nClosure candidates ({} actionable; see `akr review-queue --closure-only`):\n",
+                closure_candidates.len()
+            ));
+            for candidate in closure_candidates.iter().take(shown) {
+                output.text.push_str(&format!(
+                    "  {} — {} (next: {})\n",
+                    candidate.id,
+                    candidate.reason.summary(),
+                    candidate.hint
+                ));
+            }
+            if closure_candidates.len() > shown {
+                output.text.push_str(&format!(
+                    "  … and {} more\n",
+                    closure_candidates.len() - shown
+                ));
+            }
+            fields.push((
+                "closure_candidates".into(),
+                Value::array(
+                    closure_candidates
+                        .iter()
+                        .take(shown)
+                        .map(closure_candidate_json)
+                        .collect(),
+                ),
+            ));
+        }
         if let Some((line, value)) = delegation_notice(root) {
             output.text.push_str(&line);
             fields.push(("handoff_session".into(), value));
@@ -4008,6 +4158,13 @@ fn start(
     let handoff = crate::handoff::assemble(session, budget)?;
     let ledger = handoff.fallback_ledger.as_ref().unwrap_or(&session.ledger);
     let output = planning_search_fallback(ledger, task);
+    let actionable_closure: Vec<_> = {
+        let model = session.resolve();
+        akr_core::freshness::closure_candidates(&model)
+            .into_iter()
+            .filter(|c| c.reason.is_actionable())
+            .collect()
+    };
     Ok(finish_start(
         output,
         &session.root,
@@ -4015,6 +4172,7 @@ fn start(
         paths,
         budget,
         handoff,
+        &actionable_closure,
     ))
 }
 
@@ -4024,6 +4182,7 @@ fn start(
 /// command in this file is reachable and correct in this configuration, because none of
 /// them reads the index.
 #[cfg(not(feature = "fts5"))]
+#[allow(clippy::too_many_arguments)]
 fn search(
     _session: &mut Session,
     _query: &str,
@@ -4032,6 +4191,7 @@ fn search(
     _states: &[String],
     _slot: Option<&str>,
     _limit: Option<usize>,
+    _all: bool,
 ) -> Result<Output, EnvError> {
     Err(EnvError::new(
         "AKR-I022",

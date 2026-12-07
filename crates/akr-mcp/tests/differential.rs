@@ -190,7 +190,7 @@ fn bulk_propose_writes_the_same_ledger_from_either_surface() {
     let over_mcp = Example::materialise("differential-propose-many-mcp");
     let payload = concat!(
         r#"{"records":["#,
-        r#"{"key":"sys.work.phased","kind":"work","title":"Phased work","slots":{"intent":"Coordinate phased milestones."}},"#,
+        r#"{"key":"sys.work.phased","kind":"work","title":"Phased work","slots":{"intent":"Coordinate phased milestones."},"no_acceptance":"test fixture"},"#,
         r#"{"key":"sys.milestone.phase-0","kind":"milestone","title":"Phase 0","slots":{"intent":"Initial skeleton."},"relations":{"part_of":["@sys.work.phased"],"depends_on":["@sys.req.deterministic-sim"]},"acceptance":[{"id":"skeleton","statement":"Skeleton compiles.","method":"manual"}]},"#,
         r#"{"key":"sys.milestone.phase-1","kind":"milestone","title":"Phase 1","slots":{"intent":"Follow-on milestone."},"relations":{"part_of":["@sys.work.phased"],"after":["@sys.milestone.phase-0"]},"acceptance":[{"id":"loop","statement":"Loop runs.","method":"command","command":"cargo test"}]}"#,
         r#"]}"#
@@ -210,6 +210,7 @@ fn bulk_propose_writes_the_same_ledger_from_either_surface() {
 record sys.work.phased/1 : work {
     title \"Phased work\"
     intent \"Coordinate phased milestones.\"
+    note \"no_acceptance: test fixture\"
 }
 
 record sys.milestone.phase-0/1 : milestone {

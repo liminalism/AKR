@@ -98,6 +98,10 @@ pub enum ToolId {
     HandoffDiscard,
     /// `knowledge.papercut`
     Papercut,
+    /// `knowledge.papercut_reopen`
+    PapercutReopen,
+    /// `knowledge.review_queue`
+    ReviewQueue,
 }
 
 impl ToolId {
@@ -149,6 +153,8 @@ impl ToolId {
             Self::HandoffCoverage => "knowledge.handoff_coverage",
             Self::HandoffDiscard => "knowledge.handoff_discard",
             Self::Papercut => "knowledge.papercut",
+            Self::PapercutReopen => "knowledge.papercut_reopen",
+            Self::ReviewQueue => "knowledge.review_queue",
         }
     }
 
@@ -375,18 +381,19 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         id: ToolId::Complete,
         name: ToolId::Complete.name(),
-        description: "Move a milestone or work record to completed. Every acceptance check \
-                      must be satisfied. A `command` check you ran and saw pass records \
-                      itself: {\"checks\": {\"suite\": {\"passed_at\": \"HEAD\"}}} — no \
-                      evidence record (D-048). Anything else cites evidence created with \
-                      knowledge.evidence_add: {\"checks\": {\"no-placeholder-assets\": \
+        description: "Move a milestone or work record to completed, or pass partial: true \
+                      to stamp passing checks without completing yet. Every acceptance check \
+                      must be satisfied for full completion. A `command` check you ran and \
+                      saw pass records itself: {\"checks\": {\"suite\": {\"passed_at\": \
+                      \"HEAD\"}}} — no evidence record (D-048). Anything else cites evidence \
+                      created with knowledge.evidence_add: {\"checks\": {\"no-placeholder-assets\": \
                       \"@sys.evidence.asset-audit/1\"}}.",
         writes: true,
     },
     Tool {
         id: ToolId::Trace,
         name: ToolId::Trace.name(),
-        description: "Append why to a work record, a line at a time (D-047). Part of your \
+        description: "Append why to a work or milestone record, a line at a time (D-047). Part of your \
                       job is to help the next agent understand what happened here: what \
                       was asked, what you found in the code as it stood, and why that led \
                       to what you did — dead ends included. One reason per entry, about \
@@ -533,6 +540,21 @@ pub const TOOLS: &[Tool] = &[
                       though none of these are blocking — logged together they show where \
                       the project needs sanding down (D-027).",
         writes: true,
+    },
+    Tool {
+        id: ToolId::PapercutReopen,
+        name: ToolId::PapercutReopen.name(),
+        description: "Reopen a closed papercut by clearing `closed_at` in a new revision, \
+                      preserving the closed revision in history.",
+        writes: true,
+    },
+    Tool {
+        id: ToolId::ReviewQueue,
+        name: ToolId::ReviewQueue.name(),
+        description: "List stale records, at-risk records, and advisory closure/signoff \
+                      candidates (all-checks-satisfied work, manual-only signoff blockers, \
+                      terminal-children milestones, and active work missing trace or acceptance).",
+        writes: false,
     },
 ];
 
@@ -921,6 +943,13 @@ pub fn input_schema_for(id: ToolId) -> Value {
                         "Replaces the acceptance block. Omit to keep the head's checks.",
                     ),
                 ),
+                (
+                    "no_acceptance",
+                    string(
+                        "Explicit opt-out reason when revising a `work` record to have no \
+                         acceptance checks (stamps `no_acceptance: <reason>` into `note`).",
+                    ),
+                ),
                 ("sources", sources_schema()),
                 ("acknowledged", acknowledged_schema()),
                 (
@@ -988,8 +1017,9 @@ pub fn input_schema_for(id: ToolId) -> Value {
                             Value::string(
                                 "check id -> how it is satisfied. For a `command` check \
                                  that passed: {\"passed_at\": \"HEAD\"} or a full 40-hex \
-                                 commit (D-048). Otherwise an evidence reference in a \
-                                 D-009 form: \"@sys.evidence.asset-audit/1\", created \
+                                 commit (D-048). For a `manual` check signed off directly: \
+                                 {\"signoff\": \"<note>\"}. Otherwise an evidence reference \
+                                 in a D-009 form: \"@sys.evidence.asset-audit/1\", created \
                                  with knowledge.evidence_add first.",
                             ),
                         ),
@@ -1005,6 +1035,13 @@ pub fn input_schema_for(id: ToolId) -> Value {
                                             string("HEAD, or the full 40-hex commit."),
                                         )],
                                         &["passed_at"],
+                                    ),
+                                    object(
+                                        vec![(
+                                            "signoff",
+                                            string("Manual signoff note (creates manual pass evidence)."),
+                                        )],
+                                        &["signoff"],
                                     ),
                                 ]),
                             )]),
@@ -1332,6 +1369,25 @@ pub fn input_schema_for(id: ToolId) -> Value {
             ],
             &["message", "agent"],
         ),
+        ToolId::PapercutReopen => object(
+            vec![("key", string("The closed papercut key to reopen."))],
+            &["key"],
+        ),
+        ToolId::ReviewQueue => object(
+            vec![
+                ("stale_only", boolean("Return only stale records.")),
+                ("at_risk_only", boolean("Return only at-risk records.")),
+                (
+                    "closure_only",
+                    boolean("Return only closure, signoff, and acceptance-hygiene candidates."),
+                ),
+                (
+                    "kinds",
+                    string_array("Restrict results to these record kinds."),
+                ),
+            ],
+            &[],
+        ),
     }
 }
 
@@ -1397,7 +1453,15 @@ fn propose_record_schema(full_docs: bool) -> Value {
             ),
             (
                 "acceptance",
-                acceptance_schema("Required to propose a milestone (V-008)."),
+                acceptance_schema(
+                    "Required for milestones (V-008) and new live `work` records unless `no_acceptance` is given.",
+                ),
+            ),
+            (
+                "no_acceptance",
+                string(
+                    "Explicit opt-out reason when proposing a `work` record without acceptance checks (e.g. exploratory work).",
+                ),
             ),
             ("sources", sources_schema()),
             ("acknowledged", acknowledged_schema()),

@@ -403,6 +403,10 @@ fn plan_with_a_child(context: &WriteContext) {
         ContentSlot::Intent,
         ContentValue::prose("A plan with one child."),
     );
+    plan.content.insert(
+        ContentSlot::Note,
+        ContentValue::prose("no_acceptance: test fixture"),
+    );
     ops::propose(
         context,
         &key("sys.work.demo-plan"),
@@ -420,6 +424,10 @@ fn plan_with_a_child(context: &WriteContext) {
     child.content.insert(
         ContentSlot::Intent,
         ContentValue::prose("A child pinned to revision 1."),
+    );
+    child.content.insert(
+        ContentSlot::Note,
+        ContentValue::prose("no_acceptance: test fixture"),
     );
     ops::propose(
         context,
@@ -1486,6 +1494,7 @@ fn detach_skips_a_slot_that_would_still_cite_scratch_and_follows_supported_by_on
         .title("Read the log")
         .filled()
         .prose(ContentSlot::Intent, "The log was read.")
+        .prose(ContentSlot::Note, "no_acceptance: test fixture")
         .rel(Relation::VerifiedBy, "@sys.evidence.gone/1")
         .build();
     ops::propose(

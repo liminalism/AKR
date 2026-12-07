@@ -19,6 +19,12 @@ use crate::model::{ContentSlot, ContentValue, Kind, Record};
 /// Renders `PAPERCUTS.md`, or `None` when there is nothing to render.
 #[must_use]
 pub fn render_papercuts(cx: RenderContext<'_>) -> Option<String> {
+    render_papercuts_filtered(cx, false)
+}
+
+/// Renders `PAPERCUTS.md`, optionally filtering out external (`--about`) papercuts.
+#[must_use]
+pub fn render_papercuts_filtered(cx: RenderContext<'_>, local_only: bool) -> Option<String> {
     let ledger = cx.ledger();
     let mut papercuts: Vec<&Record> = cx
         .model
@@ -36,16 +42,6 @@ pub fn render_papercuts(cx: RenderContext<'_>) -> Option<String> {
             .then_with(|| b.id.cmp(&a.id))
     });
 
-    let mut blocks: Vec<String> = Vec::new();
-    blocks.push(banner(cx.model).trim_end().to_owned());
-    blocks.push(format!("# Papercuts — {}", ledger.project.name));
-    blocks.push(
-        "Small frictions hit while working, logged in the moment (D-027). None of these \
-         blocked anything; together they show where the project needs sanding down. \
-         Newest first."
-            .to_owned(),
-    );
-
     // Split by subject, because these are two different reading tasks. "What has been
     // hurting in *this* project" is what the file is for; a friction with a tool, logged
     // here because this is where the agent happened to be, is somebody else's backlog and
@@ -54,11 +50,35 @@ pub fn render_papercuts(cx: RenderContext<'_>) -> Option<String> {
         .iter()
         .partition(|record| about_of(record).is_none());
 
+    let count_open = |list: &[&Record]| {
+        list.iter()
+            .filter(|r| !matches!(r.get(ContentSlot::ClosedAt), Some(ContentValue::Date(_))))
+            .count()
+    };
+    let local_open = count_open(&ours);
+    let local_closed = ours.len() - local_open;
+    let ext_open = count_open(&elsewhere);
+    let ext_closed = elsewhere.len() - ext_open;
+
+    let mut blocks: Vec<String> = Vec::new();
+    blocks.push(banner(cx.model).trim_end().to_owned());
+    blocks.push(format!("# Papercuts — {}", ledger.project.name));
+    blocks.push(format!(
+        "Small frictions hit while working, logged in the moment (D-027). None of these \
+         blocked anything; together they show where the project needs sanding down. \
+         Newest first. Local: {local_open} open, {local_closed} closed; external (`--about`): \
+         {ext_open} open, {ext_closed} closed."
+    ));
+
     if !ours.is_empty() {
         blocks.push(items(&ours, false));
+    } else if local_only {
+        blocks.push("_(no local papercuts)_".to_owned());
     }
-    if !elsewhere.is_empty() {
-        blocks.push("## Not about this project".to_owned());
+    if !local_only && !elsewhere.is_empty() {
+        blocks.push(format!(
+            "## Not about this project ({ext_open} open, {ext_closed} closed)"
+        ));
         blocks.push(
             "Frictions with something else — a tool, a harness — hit while working here. \
              They are logged where they were hit; `akr papercut collate --about <subject>` \

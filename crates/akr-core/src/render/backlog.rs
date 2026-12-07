@@ -12,6 +12,28 @@ pub(super) fn render(cx: RenderContext<'_>) -> String {
             .into_iter()
             .map(|r| &r.id)
             .collect();
+    let closure: Vec<_> = crate::freshness::closure_candidates(cx.model)
+        .into_iter()
+        .filter(|candidate| candidate.reason.is_actionable())
+        .collect();
+    if !closure.is_empty() {
+        blocks.push("## Ready for closure or signoff".to_owned());
+        let lines: Vec<_> = closure
+            .iter()
+            .filter_map(|candidate| {
+                let record = cx.ledger().get(&candidate.id)?;
+                Some(format!(
+                    "- {} `@{}` · {} · {} · `{}`",
+                    link(record),
+                    candidate.id,
+                    candidate.kind.name(),
+                    candidate.reason.summary(),
+                    candidate.hint
+                ))
+            })
+            .collect();
+        blocks.push(lines.join("\n"));
+    }
     for (state, heading) in [
         (State::Active, "Active"),
         (State::Blocked, "Blocked"),

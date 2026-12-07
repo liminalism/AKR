@@ -10,7 +10,7 @@ Session opened above the projects (a folder of checkouts)? `knowledge.*` tools t
 
 Part of your job this session is to help the next agent understand what happened in it: what the user asked, what you found in the code as it stood, and why that led to what you did. Explain in proportion to the expected impact of a change, not its line count. Never restate a diff — git has it.
 
-- A step of work, a reason, a dead end: `knowledge.trace` on the work record (`akr trace <work> "<why>"`). One line each, about 25 words, as you go.
+- A step of work, a reason, a dead end: `knowledge.trace` on the work or milestone record (`akr trace <key> "<why>"`). One line each, about 25 words, as you go.
 - A choice that binds the project: a `decision`. `context` says what forced it and what was rejected.
 - A finding someone will re-read — a root cause, a measurement, an assumption that turned out false: an `observation`.
 - A line of code: a comment beside it, never a record.
@@ -32,7 +32,7 @@ Consult at task and state-transition boundaries, not after every edit.
 - Configuration changes: use `akr config --help` or `knowledge.config_get` /
   `knowledge.config_edit`, then `akr build`.
 
-- `knowledge.get` reads a record; `knowledge.search` finds one. Ranking is not authority.
+- `knowledge.get` reads a record; `knowledge.search` finds one (default cap 20; pass `--all` or `--limit N` when you need a complete inventory). Ranking is not authority.
 - Outside advice is `sources/`. `knowledge.source_search` / `knowledge.source_get` are **non-authoritative** until a record adopts them. Never edit a registered source.
 - Never hand-edit `.akr/` or `docs/generated/`.
 - Private paths, filenames and credentials: `knowledge.secret_put` with a private UTF-8
@@ -45,12 +45,12 @@ Consult at task and state-transition boundaries, not after every edit.
 
 ### When knowledge changes
 
-- New: `knowledge.propose`. Observations need `observed_at`, and `watches` if they can go stale. `policy` is the one kind for a standing rule, requirement or limit; `term`, `requirement`, `constraint`, `assessment` and `track` are retired — readable, never created.
+- New: `knowledge.propose`. New live `work` records require an `acceptance` block (`command`, `observation`, or `manual` checks) or an explicit opt-out (`--no-acceptance "<reason>"` / MCP `no_acceptance`) for exploratory work. Observations need `observed_at`, and `watches` if they can go stale. `policy` is the one kind for a standing rule, requirement or limit; `term`, `requirement`, `constraint`, `assessment` and `track` are retired — readable, never created.
 - Changed: `knowledge.revise`. Never edit a record that is not `proposed`.
 - Replacing a plan: `knowledge.supersede`, with a disposition for every unfinished child.
-- Finished work: `knowledge.complete`. A `command` check you ran and saw pass records itself — `"checks": {"<id>": {"passed_at": "HEAD"}}` (`akr complete <key> --pass <id>`) — with no evidence record. `knowledge.evidence_add` is for a measurement, a failure, an artefact or a manual observation; its `artifact` must not be under `.agent/scratch` (move it, or `akr scratch keep` it first).
-- Outside friction: `knowledge.papercut` with `about="<tool>"`.
-- Handoff: `knowledge.validate`.
+- Incremental & finished work: `knowledge.complete` (`akr complete <key>`). Stamp passing checks as you go with `--partial` (MCP: `partial: true`) so completion is never an archaeological dig later. A `command` check you ran and saw pass records itself — `"checks": {"<id>": {"passed_at": "HEAD"}}` (`akr complete <key> --pass <id>`) — with no evidence record. A `manual` check signs off in one step with `akr complete <key> --signoff <id> --note "<verified>"` (MCP: `"checks": {"<id>": {"signoff": "<note>"}}`). `knowledge.evidence_add` is for a measurement, a failure, or an artefact; its `artifact` must not be under `.agent/scratch` (move it, or `akr scratch keep` it first).
+- Outside friction: `knowledge.papercut` with `about="<tool>"`. Use `akr papercut reopen <key>` (`knowledge.papercut_reopen`) to reverse an erroneous close, `akr view papercuts --local-only` to focus on local project friction, and `akr papercut collate --close-source` when absorbing external papercuts into their owning repo.
+- Handoff: check `akr review-queue --closure-only` (`knowledge.review_queue` with `closure_only: true`) for work ready to complete or awaiting human signoff, then run `knowledge.validate`.
 
 ### Committing
 

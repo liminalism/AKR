@@ -29,7 +29,7 @@ pub use active_work::render_active_work;
 pub use current_state::render_current_state;
 pub use decision_history::render_decision_history;
 pub use open_questions::render_open_questions;
-pub use papercuts::render_papercuts;
+pub use papercuts::{render_papercuts, render_papercuts_filtered};
 pub use review_required::render_review_required;
 pub use roadmap::render_roadmap;
 pub use views_current::{check_views_current, write_views};

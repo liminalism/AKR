@@ -54,6 +54,32 @@ pub fn render_review_required(cx: RenderContext<'_>) -> String {
         }
     }
 
+    let closure: Vec<_> = crate::freshness::closure_candidates(cx.model)
+        .into_iter()
+        .filter(|candidate| candidate.reason.is_actionable())
+        .collect();
+    if !closure.is_empty() {
+        blocks.push(format!("## Closure candidates ({})", closure.len()));
+        for candidate in &closure {
+            if let Some(record) = ledger.get(&candidate.id) {
+                blocks.push(format!("### {}", candidate.title));
+                blocks.push(format!(
+                    "`{}` · `@{}` · {} · **{}** · {}",
+                    candidate.state.name(),
+                    candidate.id,
+                    candidate.kind.name(),
+                    candidate.reason.code(),
+                    link(record)
+                ));
+                blocks.push(format!(
+                    "**Signal** — {}. Next: `{}`",
+                    candidate.reason.summary(),
+                    candidate.hint
+                ));
+            }
+        }
+    }
+
     let mut out = blocks.join("\n\n");
     out.push('\n');
     out

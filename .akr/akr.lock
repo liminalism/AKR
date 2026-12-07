@@ -2,10 +2,11 @@ akr-lock 0.1
 project akr
 
 build {
-    tool "akr 0.8.2"
+    tool "akr 0.8.5"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:fab6864afcc46eb979bf0371c679a01230b45529e2a0d906945825bb0d00173c"
+    commit git:0e501d4c3e30ccdbfcaa390f38fb6b3d61cc3f7d
+    source_graph "sha256:ef24be3d17085b7bea64947908194cb73e2b7972787d74e5f24797811eb11e98"
 }
 
 source ".akr/project.akr" {
@@ -49,8 +50,8 @@ source ".akr/records/akr/requirements.akr" {
 }
 
 source ".akr/records/akr/work.akr" {
-    hash "sha256:8f2b013496247e2e22d2420057d822104a2ca8103c205770e2d2f3c103c5752c"
-    records 90
+    hash "sha256:da319467f543641c6388ec883b9809426c8d215a406406ec0e36203d2ed3f18a"
+    records 91
 }
 
 resolution @akr.assessment.papercut-reconciliation-2026-08-27/1 {
@@ -2159,6 +2160,11 @@ seal @akr.work.change-delta-counts-the-index/1 {
     hash "sha256:e85140e93b4156967a5571ce3f3fc08116c845fa49388afd56dc4b8226578cda"
 }
 
+seal @akr.work.closure-discipline-and-reconciliation-tooling/1 {
+    state completed
+    hash "sha256:7da4019d1ef0729a90edbb817548db97abe58a934aa20161001fcf678397824f"
+}
+
 seal @akr.work.commit-rewrite-equivalence/1 {
     state superseded
     hash "sha256:49a3e191c9d1b1576e4b7d85dd732e20060f4ca041058257075ee231084a872d"
@@ -2372,6 +2378,11 @@ seal @akr.work.papercuts-2026-08-29/3 {
 seal @akr.work.papercuts-2026-08-29/4 {
     state completed
     hash "sha256:3d0a75a959dede7497c1650be6dc17629f7352214b0f6637666f4d368a4f6fa7"
+}
+
+seal @akr.work.per-record-build-degradation/1 {
+    state completed
+    hash "sha256:9dcb12a2f2ee31da80976c55ea27d0c4af9dab6c930b82c534d14ad3622a9502"
 }
 
 seal @akr.work.post-commit-validation/1 {

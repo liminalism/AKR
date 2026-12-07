@@ -29,6 +29,8 @@ fn narrow_binary_declaration_can_share_a_tree_with_tracked_source() {
         "work",
         "--from",
         "missing-code.akr",
+        "--no-acceptance",
+        "test fixture",
     ]);
     assert_eq!(run.code, 0, "{}", run.output());
     let run = example.run(&["check", "--lenient"]);
