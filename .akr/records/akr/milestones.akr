@@ -14,6 +14,9 @@ record akr.milestone.human-record-review/1 : milestone {
     intent """
         Provide a fast, reliable, read-only native desktop workbench for reviewing AKR planning and knowledge records, their typed relations, freshness, evidence, and Git provenance across multiple local workspaces on Windows and Linux.
         """
+    trace [
+        "The user asked to retire the noisy native GUI checks. Both platforms share one workflow, and main has no required checks, so removing the workflow suffices."
+    ]
     acceptance {
         check desktop-review-usable {
             statement """

@@ -5,7 +5,7 @@ build {
     tool "akr 0.10.0"
     grammar "0.1"
     vocabulary "0.3"
-    source_graph "sha256:46e55e78640578aaec19ddb1e66b67f25257534bf7e1e553a52ddc511bc321ea"
+    source_graph "sha256:a054527e1c5d5f0cae0b631bbb8162533787e92a2fabc6a8f2ad0c9ac330b4fe"
 }
 
 source ".akr/project.akr" {
@@ -29,7 +29,7 @@ source ".akr/records/akr/evidence.akr" {
 }
 
 source ".akr/records/akr/milestones.akr" {
-    hash "sha256:edb6c396ba9f45cf598eb08b09cea4cbdedb096512f927d9a14dff414203d6bb"
+    hash "sha256:0b9ae767928914408aa7a5e5203c09a7dcbaf231fc5f17d7d59aa37c664df417"
     records 1
 }
 
@@ -39,8 +39,8 @@ source ".akr/records/akr/observations.akr" {
 }
 
 source ".akr/records/akr/papercuts.akr" {
-    hash "sha256:bc2ddec4b2057fe9da125f1e5b20e49b83c0175e50745020ef2f277d5f05579f"
-    records 145
+    hash "sha256:bdb4dc1df920a381bc97f14555e4a2a323a451036072443b3ec86b9069a4287c"
+    records 146
 }
 
 source ".akr/records/akr/requirements.akr" {
@@ -1922,6 +1922,11 @@ seal @akr.papercut.papercut-baseline-reset-on-2026-09-18/1 {
 seal @akr.papercut.private-citation-implementation-proposal-needed/1 {
     state verified
     hash "sha256:00686589e6cb07f166a3c5978f2368f0f1c8879d55cf4df79eda0a14d6c1470f"
+}
+
+seal @akr.papercut.reading-active-branch-rules-through-gh-on/1 {
+    state verified
+    hash "sha256:20b26261376eac73c5cd43adc3c31f46a9762fcf8632bba6fb999a422bf978a7"
 }
 
 seal @akr.papercut.release-verification-after-a-commit-fails-akr/1 {

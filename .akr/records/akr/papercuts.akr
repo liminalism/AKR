@@ -4082,6 +4082,18 @@ record akr.papercut.private-citation-implementation-proposal-needed/1 : papercut
     created_at 2026-11-10
 }
 
+record akr.papercut.reading-active-branch-rules-through-gh-on/1 : papercut {
+    title "Reading active branch rules through gh on Windows PowerShell stripped…"
+    state verified
+    statement """
+        Reading active branch rules through gh on Windows PowerShell stripped the inner quotes from a jq string comparison, so gh treated the value as a function. Reading the raw JSON and using ConvertFrom-Json worked.
+        """
+    observed_at git:c620f54e036c76a617dc36d4fe438937207e93dd
+    about "gh"
+    author "codex"
+    created_at 2026-12-26
+}
+
 record akr.papercut.release-verification-after-a-commit-fails-akr/1 : papercut {
     title "Release verification after a commit fails akr build --check solely…"
     state superseded

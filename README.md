@@ -139,10 +139,8 @@ cargo test -p akr-gui --all-targets --locked
 cargo test -p akr-cli review_snapshot
 ```
 
-The GitHub Actions workflow in `.github/workflows/akr-gui.yml` runs the GUI
-check and test jobs on Ubuntu and Windows. Distribution helpers live in
-`scripts/`, including the Windows and Unix MCP setup scripts and the
-distribution verification script.
+Distribution helpers live in `scripts/`, including the Windows and Unix MCP
+setup scripts and the distribution verification script.
 
 For AKR-governed changes, consult the relevant context first, use a change
 transaction for the staged snapshot, and validate before handoff:
