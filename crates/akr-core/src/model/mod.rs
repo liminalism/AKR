@@ -23,7 +23,8 @@ pub use builder::{RecordBuilder, key, reference};
 pub use ident::{Commit, Date, Glob, IdentError, LogicalKey, Segment};
 pub use kind::{Class, ContentSlot, ContentSlotSpec, Kind};
 pub use ledger::{
-    Ancestry, ContentHash, HeadError, Ledger, LedgerFacts, PartOfIndex, Project, SealFact,
+    Ancestry, ContentHash, HeadError, Ledger, LedgerFacts, Moved, PartOfIndex, Project, SealFact,
+    moved_problems,
 };
 pub use query_path::{QueryPathError, normalize_query_path};
 pub use record::{

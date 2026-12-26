@@ -49,6 +49,9 @@ pub const fn budget_for_id(tool: ToolId) -> Budget {
         ToolId::SourceList => Budget::new(1_000, 2_000),
         ToolId::Context => Budget::new(4_500, 6_000),
         ToolId::Impact | ToolId::Explain => Budget::new(800, 1_500),
+        // A why listing is twenty short lines in text, but its structured half repeats
+        // every field of each record; the 4 KB the command promises is about 1,000 tokens.
+        ToolId::Why => Budget::new(1_000, 2_500),
         ToolId::Validate => Budget::new(500, 3_000),
         // An advisor packet is the one deliberately large read on this surface: the point
         // of it is that the second model arrives knowing the workspace. It is also
@@ -271,6 +274,10 @@ fn narrowing_advice(tool: &str, arguments: &Value) -> String {
              cannot be reduced below that floor."
         }
         "knowledge.impact" => "Call again with a smaller `depth`.",
+        "knowledge.why" => {
+            "Call again with a smaller `limit`, or with `all: false` to leave out \
+             dead-state heads and evidence records."
+        }
         "knowledge.handoff_open" => {
             "Read one section at a time with `knowledge.handoff_expand`: task, workspace, \
              project, session, scope, assignment, inherited."
@@ -310,6 +317,7 @@ fn narrowing_arguments(tool: &str, original: &Value) -> Value {
         // eligible for truncation (AKR-X021).
         "knowledge.context" => vec![("budget_tokens", Value::integer(5_000))],
         "knowledge.impact" => vec![("depth", Value::integer(1))],
+        "knowledge.why" => vec![("limit", Value::integer(5))],
         "knowledge.handoff_open" => {
             // The continuation is a different tool, so the shared "same tool, narrower
             // arguments" shape does not fit: name the tool that does answer.

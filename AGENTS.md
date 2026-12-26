@@ -1,5 +1,11 @@
 # Agent protocol
 
+## Verification
+
+Test ledger changes in `akr-core` on disposable fixtures. Check that refused
+writes leave records and lock unchanged. Compare CLI and MCP results for
+the same request against identical fixture copies.
+
 ## Project knowledge (AKR)
 
 Durable project conclusions and execution state live in `.akr/` as typed
@@ -21,6 +27,7 @@ shell:
 | `knowledge.context` | `akr context <key> [--paths <glob>...]` |
 | `knowledge.start` | `akr start "<task>" [--paths <glob>...]` |
 | `knowledge.get` / `knowledge.search` | `akr get <ref>` / `akr search <query>` |
+| `knowledge.why` | `akr why <path> [--all] [--limit N]` |
 | `knowledge.explain` / `knowledge.impact` | `akr explain <subject>` / `akr impact <ref>` |
 | `knowledge.propose` / `knowledge.revise` | `akr propose <key> --from <file>` / `akr revise <key> --from <file>` |
 | `knowledge.supersede` / `knowledge.complete` | `akr supersede <key>` / `akr complete <key>` |
@@ -66,8 +73,10 @@ Consult AKR at task and state-transition boundaries, not after every edit.
   where the larger context cost is earned.
 
 **While working**
+- Before changing a file you do not know: `akr why <path>` (`knowledge.why`) lists the records that govern it.
 - Configuration changes: use `akr config --help` or `knowledge.config_get` /
-  `knowledge.config_edit`, then `akr build`.
+  `knowledge.config_edit`, then `akr build`. A `moved` block is edited with
+  `akr config moved add <from> <to>` or `akr config moved remove <from>`.
 - Look things up with `knowledge.get`; find them with `knowledge.search`.
   Search ranks results; it never grants authority. A record's standing comes from its
   state, its scope, and its relations.
@@ -100,7 +109,7 @@ restate a diff — git has it.
   what was rejected.
 - A finding someone will re-read — a root cause, a measurement, an assumption that
   turned out false: an `observation`.
-- A line of code: a comment beside it, never a record.
+- Code comments: only a citation of outside research, a one-line trap, unit or invariant an editor could break, or functional text. Do not restate code. Other explanation goes in a record scoped to the file, one per module, naming the symbols; `// why: @key` may mark the spot.
 
 **When something becomes durable**
 - New knowledge: `knowledge.propose`. New live `work` records require an `acceptance`

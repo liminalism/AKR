@@ -4334,6 +4334,41 @@ record akr.work.what-an-unversioned-relation-means/2 : work {
     supersedes [ @akr.work.what-an-unversioned-relation-means/1 ]
 }
 
+record akr.work.why-path-and-moved-paths-0-10/1 : work {
+    title "akr why <path>, moved-path table, and the comment policy (0.10.0)"
+    state proposed
+    scope [ path "crates/**", path "docs/**", path "scripts/agent-section.md", path "spec/**" ]
+    intent """
+        An agent that opens a file must be able to ask the ledger why the file is the way it
+        is. Today no command goes from a path to its records, and a file move leaves every
+        record that scoped the old name unreachable. Release 0.10.0 adds `akr why <path>` with
+        its MCP tool, and a project-level table of moved paths that lets old scopes and watches
+        follow the code without revising sealed records. The agent brief changes with it:
+        explanation belongs in the ledger, and a comment is kept only for outside research,
+        a one-line trap, or functional text.
+        """
+    trace [
+        "No command went from a file to its records; search matched text only, and context needs a planning key.",
+        "A declared move table was chosen over revising scopes: 461 dead paths came from 175 names, and sealed records stay untouched.",
+        "The setup script read the brief in the system code page and garbled dashes in installed files; it now reads UTF-8."
+    ]
+    acceptance {
+        check ledger-valid {
+            statement """
+                """
+            method command
+            command "akr check"
+        }
+        check workspace-tests {
+            statement """
+                """
+            method command
+            command "cargo test -p akr-core -p akr-cli -p akr-mcp"
+        }
+    }
+    author "dk"
+}
+
 record akr.work.windows-linux-certification/1 : work {
     title "Certify Windows and Linux GUI builds"
     state completed

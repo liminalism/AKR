@@ -13,13 +13,14 @@ Part of your job this session is to help the next agent understand what happened
 - A step of work, a reason, a dead end: `knowledge.trace` on the work or milestone record (`akr trace <key> "<why>"`). One line each, about 25 words, as you go.
 - A choice that binds the project: a `decision`. `context` says what forced it and what was rejected.
 - A finding someone will re-read — a root cause, a measurement, an assumption that turned out false: an `observation`.
-- A line of code: a comment beside it, never a record.
+- Code comments: only a citation of outside research, a one-line trap, unit or invariant an editor could break, or functional text. Do not restate code. Other explanation goes in a record scoped to the file, one per module, naming the symbols; `// why: @key` may mark the spot.
 
 ### Before a task
 
 - Known planning key: `knowledge.context` with that key and the `paths` you will touch.
 - Otherwise: `knowledge.start` with the task and those paths. Read the bundle, including contradiction and staleness warnings.
 - Do not browse `.akr/records/` or `docs/generated/`. If the tools miss, log a papercut.
+- Before changing a file you do not know: `akr why <path>` (`knowledge.why`) lists the records that govern it.
 
 Consult at task and state-transition boundaries, not after every edit.
 

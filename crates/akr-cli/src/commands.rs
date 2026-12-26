@@ -216,6 +216,17 @@ fn dispatch(session: &mut Session, command: &Command) -> Result<Output, EnvError
                 akr_core::ops::ProjectEdit::RemoveUntracked(path.clone())
             },
         ),
+        Command::ConfigMoved { add, from, to } => crate::config::edit(
+            session,
+            &if *add {
+                akr_core::ops::ProjectEdit::AddMoved {
+                    from: from.clone(),
+                    to: to.clone().unwrap_or_default(),
+                }
+            } else {
+                akr_core::ops::ProjectEdit::RemoveMoved { from: from.clone() }
+            },
+        ),
         Command::Check {
             scratch_clean,
             review_clean,
@@ -271,6 +282,7 @@ fn dispatch(session: &mut Session, command: &Command) -> Result<Output, EnvError
             detail,
         } => get(session, reference, *history, *relations, *detail),
         Command::WhyCurrent { reference } => why_current(session, reference),
+        Command::Why { path, all, limit } => why(session, path, *all, *limit),
         Command::Impact {
             reference,
             git_diff,
@@ -1923,7 +1935,10 @@ fn view(session: &Session, name: &str, local_only: bool) -> Result<Output, EnvEr
     if local_only && view != View::Papercuts {
         return Err(EnvError::new(
             "AKR-C004",
-            format!("--local-only is only valid for the `papercuts` view, not `{}`", view.name()),
+            format!(
+                "--local-only is only valid for the `papercuts` view, not `{}`",
+                view.name()
+            ),
         ));
     }
     let model = session.resolve();
@@ -2612,6 +2627,327 @@ fn why_current(session: &Session, reference: &str) -> Result<Output, EnvError> {
         ("key", Value::string(key.to_string())),
         ("head", Value::integer(i64::from(record.id.revision))),
     ])))
+}
+
+// -------------------------------------------------------------------------------------
+// why
+// -------------------------------------------------------------------------------------
+
+/// The default cap on `akr why` lines.
+const WHY_DEFAULT_LIMIT: usize = 20;
+/// Longest title kept on one line, in characters.
+const WHY_TITLE_WIDTH: usize = 100;
+
+/// One record that governs the queried path, and how it matched.
+struct WhyEntry<'a> {
+    record: &'a akr_core::model::Record,
+    /// 1 exact path in `scope`, 2 exact path in `watches`, 3 a glob.
+    class: u8,
+    /// The glob that matched, narrowest first.
+    glob: akr_core::model::Glob,
+    /// Characters before the first wildcard: longer is narrower.
+    prefix: usize,
+    /// Whether only the glob's moved target matched.
+    moved: bool,
+}
+
+impl WhyEntry<'_> {
+    /// The stable name of the match class, for the JSON result.
+    fn class_name(&self) -> &'static str {
+        match self.class {
+            1 => "scope_exact",
+            2 => "watches_exact",
+            _ => "glob",
+        }
+    }
+}
+
+/// `akr why <path>`: the records that govern a repository file.
+///
+/// No freshness is derived. Marking a record stale means walking git history for every
+/// watched record, which is the expensive half of a build; a path listing that took
+/// seconds to answer would be worse than one without `[STALE]`.
+fn why(session: &Session, path: &str, all: bool, limit: Option<usize>) -> Result<Output, EnvError> {
+    let path = why_path(path, &session.root)?;
+    let ledger = &session.ledger;
+
+    let mut entries: Vec<WhyEntry<'_>> = Vec::new();
+    for key in ledger.keys() {
+        let head = match ledger.head(key) {
+            Ok(head) => head,
+            // A key with no single head is already a diagnostic the write pipeline
+            // reports. Here the newest revision is a deterministic stand-in, so a read
+            // never silently drops the key.
+            Err(_) => match ledger.revisions_of(key).last() {
+                Some(last) => last,
+                None => continue,
+            },
+        };
+        if let Some(entry) = why_entry(head, &path, &ledger.project.moved) {
+            entries.push(entry);
+        }
+    }
+    entries.sort_by(why_order);
+
+    let total = entries.len();
+    let mut dead = 0usize;
+    let mut evidence = 0usize;
+    let mut kept: Vec<&WhyEntry<'_>> = Vec::new();
+    for entry in &entries {
+        if !all && why_is_dead(entry.record.state) {
+            dead += 1;
+            continue;
+        }
+        if !all && entry.record.kind == Kind::Evidence {
+            evidence += 1;
+            continue;
+        }
+        kept.push(entry);
+    }
+
+    let limit = limit.unwrap_or(WHY_DEFAULT_LIMIT);
+    let shown: Vec<&WhyEntry<'_>> = kept.iter().take(limit).copied().collect();
+    let cut = kept.len() - shown.len();
+
+    let text = if total == 0 {
+        format!(
+            "no records govern {path}\n\n\
+             akr search {path:?} searches the ledger by text instead.\n"
+        )
+    } else {
+        let mut text = format!(
+            "{path}  governs {total} record{}\n\n",
+            if total == 1 { "" } else { "s" }
+        );
+        for entry in &shown {
+            text.push_str(&why_line(entry));
+            text.push('\n');
+        }
+        if shown.is_empty() {
+            text.push_str("  (nothing to show)\n");
+        }
+        text.push('\n');
+        text.push_str(&format!("showing {} of {total}", shown.len()));
+        if cut > 0 {
+            text.push_str(&format!(" ({cut} cut by the limit of {limit})"));
+        }
+        text.push('\n');
+        if dead > 0 {
+            text.push_str(&format!(
+                "{dead} head{} in a dead state left out\n",
+                if dead == 1 { "" } else { "s" }
+            ));
+        }
+        if evidence > 0 {
+            text.push_str(&format!(
+                "{evidence} evidence record{} left out\n",
+                if evidence == 1 { "" } else { "s" }
+            ));
+        }
+        if dead + evidence > 0 {
+            text.push_str("  --all includes them\n");
+        }
+        let key = kept
+            .first()
+            .copied()
+            .or_else(|| entries.first())
+            .map(|entry| entry.record.id.key.to_string())
+            .unwrap_or_else(|| "<key>".to_owned());
+        text.push_str(&format!("akr get {key} reads one.\n"));
+        text
+    };
+
+    let records = Value::array(
+        shown
+            .iter()
+            .map(|entry| {
+                Value::object(vec![
+                    ("key", Value::string(entry.record.id.key.to_string())),
+                    ("rev", Value::integer(i64::from(entry.record.id.revision))),
+                    ("kind", Value::string(entry.record.kind.name())),
+                    ("state", Value::string(entry.record.state.name())),
+                    ("title", Value::string(entry.record.title.clone())),
+                    ("match", Value::string(entry.class_name())),
+                    ("glob", Value::string(entry.glob.as_str())),
+                ])
+            })
+            .collect(),
+    );
+    let result = Value::object(vec![
+        ("path", Value::string(path)),
+        (
+            "total",
+            Value::integer(i64::try_from(total).unwrap_or(i64::MAX)),
+        ),
+        (
+            "returned",
+            Value::integer(i64::try_from(shown.len()).unwrap_or(i64::MAX)),
+        ),
+        (
+            "limit",
+            Value::integer(i64::try_from(limit).unwrap_or(i64::MAX)),
+        ),
+        ("has_more", Value::bool(cut > 0)),
+        (
+            "omitted",
+            Value::object(vec![
+                (
+                    "dead",
+                    Value::integer(i64::try_from(dead).unwrap_or(i64::MAX)),
+                ),
+                (
+                    "evidence",
+                    Value::integer(i64::try_from(evidence).unwrap_or(i64::MAX)),
+                ),
+                (
+                    "over_limit",
+                    Value::integer(i64::try_from(cut).unwrap_or(i64::MAX)),
+                ),
+            ]),
+        ),
+        ("records", records),
+    ]);
+    Ok(Output::text(text).with_result(result))
+}
+
+/// Normalises a query-time path the way `--paths` does, then the two spellings it does
+/// not: a leading `./` and a trailing `/`.
+fn why_path(text: &str, root: &Path) -> Result<String, EnvError> {
+    let glob = akr_core::model::normalize_query_path(text, root)
+        .map_err(|error| EnvError::new("AKR-C004", error.to_string()))?;
+    let mut path = glob.as_str();
+    while let Some(rest) = path.strip_prefix("./") {
+        path = rest;
+    }
+    Ok(path.trim_end_matches('/').to_owned())
+}
+
+/// The best match of one record against a path, or `None`.
+///
+/// Exact scope paths beat exact watches, which beat glob matches; within a record the
+/// narrowest matching glob (the longest literal prefix) is the one reported.
+///
+/// A glob covers its moved target too. The entry keeps the glob as written, so the output
+/// still reads as the record's scope, and sets `moved` only when the original matched
+/// nothing and the mapped glob is what found the path.
+fn why_entry<'a>(
+    record: &'a akr_core::model::Record,
+    path: &str,
+    moved: &[akr_core::model::Moved],
+) -> Option<WhyEntry<'a>> {
+    fn matched(glob: &akr_core::model::Glob, path: &str, exact_class: u8) -> Option<u8> {
+        if glob.as_str() == path {
+            Some(exact_class)
+        } else if akr_core::freshness::glob_matches(glob, path) {
+            Some(3)
+        } else {
+            None
+        }
+    }
+    fn prefix_of(glob: &akr_core::model::Glob) -> usize {
+        glob.literal_prefix().iter().map(|s| s.len() + 1).sum()
+    }
+
+    let mut best: Option<(u8, usize, akr_core::model::Glob, bool)> = None;
+    let mut consider = |glob: &akr_core::model::Glob, exact_class: u8| {
+        let original = matched(glob, path, exact_class);
+        let covered = akr_core::freshness::covered_globs(moved, glob);
+        let mapped = covered.get(1);
+        let mapped_match = mapped.and_then(|g| matched(g, path, exact_class));
+        let (class, prefix, moved_only) = match (original, mapped_match) {
+            // A mapped exact match improves on an original glob match, but `, moved` is
+            // only claimed when the original matched nothing at all.
+            (Some(_), Some(mapped_class)) if mapped_class < original.unwrap() => (
+                mapped_class,
+                prefix_of(mapped.expect("mapped match")),
+                false,
+            ),
+            (Some(class), _) => (class, prefix_of(glob), false),
+            (None, Some(mapped_class)) => {
+                (mapped_class, prefix_of(mapped.expect("mapped match")), true)
+            }
+            (None, None) => return,
+        };
+        let better = match &best {
+            None => true,
+            Some((current_class, current_prefix, _, _)) => {
+                class < *current_class || (class == *current_class && prefix > *current_prefix)
+            }
+        };
+        if better {
+            best = Some((class, prefix, glob.clone(), moved_only));
+        }
+    };
+    for term in &record.scope {
+        if let akr_core::model::ScopeTerm::Path(glob) = term {
+            consider(glob, 1);
+        }
+    }
+    for glob in akr_core::freshness::watches(record) {
+        consider(&glob, 2);
+    }
+    best.map(|(class, prefix, glob, moved)| WhyEntry {
+        record,
+        class,
+        glob,
+        prefix,
+        moved,
+    })
+}
+
+/// The deterministic order: match class, narrower glob, kind, key, revision.
+fn why_order(a: &WhyEntry<'_>, b: &WhyEntry<'_>) -> std::cmp::Ordering {
+    a.class
+        .cmp(&b.class)
+        .then_with(|| b.prefix.cmp(&a.prefix))
+        .then_with(|| why_kind_rank(a.record.kind).cmp(&why_kind_rank(b.record.kind)))
+        .then_with(|| a.record.id.key.cmp(&b.record.id.key))
+        .then_with(|| a.record.id.revision.cmp(&b.record.id.revision))
+}
+
+/// The kind order within a match class: the named kinds first, evidence last.
+fn why_kind_rank(kind: Kind) -> u8 {
+    match kind {
+        Kind::Decision => 0,
+        Kind::Policy => 1,
+        Kind::Observation => 2,
+        Kind::Milestone => 3,
+        Kind::Work => 4,
+        Kind::Evidence => 6,
+        _ => 5,
+    }
+}
+
+/// Whether a head in this state is one the default listing leaves out.
+fn why_is_dead(state: akr_core::model::State) -> bool {
+    use akr_core::model::State;
+    matches!(
+        state,
+        State::Superseded | State::Withdrawn | State::Rejected | State::Abandoned
+    )
+}
+
+/// One printed line: `@key/rev  kind  state  title  (scope "<glob>"[, moved])`.
+fn why_line(entry: &WhyEntry<'_>) -> String {
+    format!(
+        "@{}  {}  {}  {}  (scope {:?}{})",
+        entry.record.id,
+        entry.record.kind.name(),
+        entry.record.state.name(),
+        why_title(&entry.record.title),
+        entry.glob.as_str(),
+        if entry.moved { ", moved" } else { "" },
+    )
+}
+
+/// A title cut to [`WHY_TITLE_WIDTH`] characters, with an ellipsis when it was cut.
+fn why_title(title: &str) -> String {
+    if title.chars().count() <= WHY_TITLE_WIDTH {
+        return title.to_owned();
+    }
+    let mut short: String = title.chars().take(WHY_TITLE_WIDTH - 1).collect();
+    short.push('…');
+    short
 }
 
 // -------------------------------------------------------------------------------------

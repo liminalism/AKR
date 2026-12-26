@@ -26,6 +26,99 @@ pub struct Project {
     /// because the fact is about the repository, not about the records that happen to
     /// point into it (V-102).
     pub untracked: Vec<Glob>,
+    /// Path spaces that changed location, from `moved` blocks.
+    ///
+    /// A record's scope and watches are written against where the code was. One
+    /// declaration here lets every one of them keep matching where the code is now,
+    /// without rewriting records or their hashes (D-052).
+    pub moved: Vec<Moved>,
+}
+
+/// One `moved` declaration: a path space as records wrote it, and where it lives now.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Moved {
+    /// The path space as records wrote it.
+    pub from: Glob,
+    /// Where it lives now.
+    pub to: Glob,
+}
+
+impl Moved {
+    /// A declaration mapping `from` to `to`.
+    #[must_use]
+    pub fn new(from: &str, to: &str) -> Self {
+        Self {
+            from: Glob::new(from),
+            to: Glob::new(to),
+        }
+    }
+
+    /// Whether this declaration applies to `glob`.
+    ///
+    /// A `from` ending in `/**` names a tree and covers the tree itself and everything
+    /// beneath it; any other `from` is exact.
+    #[must_use]
+    pub fn matches(&self, glob: &Glob) -> bool {
+        let from = self.from.as_str();
+        let candidate = glob.as_str();
+        match from.strip_suffix("/**") {
+            Some(tree) => candidate == tree || candidate.starts_with(&format!("{tree}/")),
+            None => candidate == from,
+        }
+    }
+
+    /// The mapped glob, when this declaration matches.
+    ///
+    /// A `/**` pair maps the prefix and keeps the remainder of the path or glob beneath
+    /// it; an exact `from` maps to `to`, which may itself be any path or glob.
+    #[must_use]
+    pub fn map(&self, glob: &Glob) -> Option<Glob> {
+        if !self.matches(glob) {
+            return None;
+        }
+        let from = self.from.as_str();
+        let Some(tree) = from.strip_suffix("/**") else {
+            return Some(self.to.clone());
+        };
+        let remainder = &glob.as_str()[tree.len()..];
+        let to = self
+            .to
+            .as_str()
+            .strip_suffix("/**")
+            .unwrap_or(self.to.as_str());
+        Some(Glob::new(&format!("{to}{remainder}")))
+    }
+
+    /// How specific this declaration is. The longest matching `from` wins.
+    #[must_use]
+    pub fn specificity(&self) -> usize {
+        self.from.as_str().len()
+    }
+}
+
+/// Problems with a `moved` table, as human-readable sentences.
+///
+/// A duplicate `from` would make the table ambiguous, and a move from a path to itself
+/// would say nothing while looking like a declaration. Both are refused wherever a
+/// project file is parsed or edited.
+#[must_use]
+pub fn moved_problems(moved: &[Moved]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (index, entry) in moved.iter().enumerate() {
+        if entry.from == entry.to {
+            out.push(format!(
+                "moved from {:?} maps a path to itself",
+                entry.from.as_str()
+            ));
+        }
+        if moved[..index].iter().any(|seen| seen.from == entry.from) {
+            out.push(format!(
+                "moved from {:?} is declared more than once",
+                entry.from.as_str()
+            ));
+        }
+    }
+    out
 }
 
 impl Project {
@@ -43,6 +136,7 @@ impl Project {
                 .map(|n| Segment::new(n).expect("valid namespace segment"))
                 .collect(),
             untracked: Vec::new(),
+            moved: Vec::new(),
         }
     }
 }

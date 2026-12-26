@@ -3,7 +3,7 @@ use super::*;
 use crate::diagnostics::{FileId, Span};
 use crate::model::{Glob, Segment};
 use crate::syntax::{
-    cst::{BodyItem, Item, Value},
+    cst::{Block, BodyItem, Item, Value},
     parse,
 };
 
@@ -16,6 +16,18 @@ pub enum ProjectEdit {
     AddUntracked(String),
     /// Remove an exact declaration, leaving other paths and comments untouched.
     RemoveUntracked(String),
+    /// Add one `moved { from ... to ... }` block, leaving other declarations untouched.
+    AddMoved {
+        /// The path space as records wrote it.
+        from: String,
+        /// Where it lives now.
+        to: String,
+    },
+    /// Remove the `moved` block whose `from` is exact.
+    RemoveMoved {
+        /// The path space to stop mapping.
+        from: String,
+    },
 }
 
 /// Edits `project.akr`, validates the resulting ledger, then atomically writes it.
@@ -45,7 +57,10 @@ pub fn configure(context: &WriteContext, edit: &ProjectEdit) -> WriteResult {
             }
             parsed.file.expect("checked above")
         }
-        ProjectEdit::AddUntracked(_) | ProjectEdit::RemoveUntracked(_) => staged
+        ProjectEdit::AddUntracked(_)
+        | ProjectEdit::RemoveUntracked(_)
+        | ProjectEdit::AddMoved { .. }
+        | ProjectEdit::RemoveMoved { .. } => staged
             .trees
             .get(&path)
             .cloned()
@@ -105,9 +120,59 @@ pub fn configure(context: &WriteContext, edit: &ProjectEdit) -> WriteResult {
                 }
             }
         }
+        ProjectEdit::AddMoved { from, to } => {
+            validate_path(from)?;
+            validate_path(to)?;
+            if from == to {
+                return Err(refused("a moved block cannot map a path to itself"));
+            }
+            let existing = tree.items.iter().find_map(|item| match item {
+                Item::Block(block) if block.name == "moved" => {
+                    (slot_text(block, "from").as_deref() == Some(from.as_str()))
+                        .then(|| slot_text(block, "to"))
+                }
+                _ => None,
+            });
+            match existing {
+                // Add is idempotent for the same pair, and a second target for one
+                // `from` would make the table ambiguous.
+                Some(Some(current)) if current == *to => {}
+                Some(_) => {
+                    return Err(refused(&format!(
+                        "a moved block from {from:?} already exists"
+                    )));
+                }
+                None => {
+                    let mut block = match parse(
+                        "akr 0.1\nproject config\nmoved { from \"placeholder\" to \"placeholder\" }\n",
+                        FileId(0),
+                    )
+                    .file
+                    .expect("static project")
+                    .items
+                    .remove(0)
+                    {
+                        Item::Block(block) => block,
+                        _ => unreachable!("static block"),
+                    };
+                    set_slot(&mut block, "from", from);
+                    set_slot(&mut block, "to", to);
+                    tree.items.push(Item::Block(block));
+                }
+            }
+        }
+        ProjectEdit::RemoveMoved { from } => {
+            validate_path(from)?;
+            tree.items.retain(|item| {
+                !matches!(item, Item::Block(block)
+                    if block.name == "moved"
+                        && slot_text(block, "from").as_deref() == Some(from.as_str()))
+            });
+        }
         ProjectEdit::Replace(_) => {}
     }
     let mut namespaces = BTreeSet::new();
+    let mut moved_froms = BTreeSet::new();
     for item in &tree.items {
         match item {
             Item::Namespace(namespace) => {
@@ -126,6 +191,41 @@ pub fn configure(context: &WriteContext, edit: &ProjectEdit) -> WriteResult {
                         },
                         _ => return Err(refused("untracked accepts only path declarations")),
                     }
+                }
+            }
+            Item::Block(block) if block.name == "moved" && block.head.is_none() => {
+                let (mut from, mut to) = (None, None);
+                for item in &block.body {
+                    let BodyItem::Slot(slot) = item else {
+                        return Err(refused("moved accepts only from and to"));
+                    };
+                    match (slot.name.as_str(), &slot.value) {
+                        ("from", Value::Str(text, _)) => {
+                            validate_path(text)?;
+                            from = Some(text.clone());
+                        }
+                        ("to", Value::Str(text, _)) => {
+                            validate_path(text)?;
+                            to = Some(text.clone());
+                        }
+                        ("from" | "to", _) => {
+                            return Err(refused("moved from/to must be quoted globs"));
+                        }
+                        (name, _) => {
+                            return Err(refused(&format!("moved has no slot `{name}`")));
+                        }
+                    }
+                }
+                let (Some(from), Some(to)) = (from, to) else {
+                    return Err(refused("a moved block needs from and to"));
+                };
+                if from == to {
+                    return Err(refused("a moved block cannot map a path to itself"));
+                }
+                if !moved_froms.insert(from.clone()) {
+                    return Err(refused(&format!(
+                        "moved from {from:?} is declared more than once"
+                    )));
                 }
             }
             Item::Block(block) if block.name == "defaults" && block.head.is_none() => {
@@ -153,7 +253,7 @@ pub fn configure(context: &WriteContext, edit: &ProjectEdit) -> WriteResult {
             }
             _ => {
                 return Err(refused(
-                    "configuration accepts namespaces, defaults and untracked blocks; author records through propose/revise",
+                    "configuration accepts namespaces, defaults, untracked and moved blocks; author records through propose/revise",
                 ));
             }
         }
@@ -227,6 +327,37 @@ pub fn configure(context: &WriteContext, edit: &ProjectEdit) -> WriteResult {
 
 fn path_is(item: &BodyItem, path: &str) -> bool {
     matches!(item, BodyItem::Slot(slot) if slot.name == "path" && matches!(&slot.value, Value::Str(value, _) if value == path))
+}
+
+/// A block slot's string value, if it has one.
+fn slot_text(block: &Block, name: &str) -> Option<String> {
+    block.body.iter().find_map(|item| match item {
+        BodyItem::Slot(slot) if slot.name == name => match &slot.value {
+            Value::Str(text, _) => Some(text.clone()),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// Replaces one slot's string value in a freshly parsed block.
+fn set_slot(block: &mut Block, name: &str, value: &str) {
+    let slot = block
+        .body
+        .iter_mut()
+        .find_map(|item| match item {
+            BodyItem::Slot(slot) if slot.name == name => Some(slot),
+            _ => None,
+        })
+        .expect("template block has the slot");
+    slot.value = Value::Str(
+        value.to_owned(),
+        Span {
+            file: FileId(0),
+            start: 0,
+            end: 0,
+        },
+    );
 }
 
 fn validate_path(path: &str) -> Result<(), Refused> {

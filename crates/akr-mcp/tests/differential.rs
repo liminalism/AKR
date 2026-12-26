@@ -388,6 +388,25 @@ fn knowledge_impact_and_akr_impact_agree_in_both_modes() {
 }
 
 #[test]
+fn knowledge_why_and_akr_why_agree_in_both_modes() {
+    let example = shared_read_example();
+    for path in ["sim/src/step.rs", "lege/src/render/mod.rs"] {
+        let tool = call(example, "knowledge.why", &format!(r#"{{"path":"{path}"}}"#));
+        let cli = cli_result(example, &["why", path]);
+        assert_eq!(tool.to_pretty(), cli.to_pretty(), "for {path}");
+    }
+
+    // `all` and `limit` travel through the tool the same way they travel through the flags.
+    let tool = call(
+        example,
+        "knowledge.why",
+        r#"{"path":"sim/src/step.rs","all":true,"limit":1}"#,
+    );
+    let cli = cli_result(example, &["why", "sim/src/step.rs", "--all", "--limit", "1"]);
+    assert_eq!(tool.to_pretty(), cli.to_pretty());
+}
+
+#[test]
 fn knowledge_validate_agrees_with_akr_check() {
     let example = shared_read_example();
     let tool = call(example, "knowledge.validate", "{}");

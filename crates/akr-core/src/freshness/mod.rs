@@ -28,12 +28,67 @@ use crate::diagnostics::{Diagnostic, Subject};
 use crate::git::{GitError, Repository, Touch, codes};
 use crate::graph::{AtRisk, propagate_staleness, sorted_records};
 use crate::model::{
-    Commit, ContentSlot, ContentValue, Date, Glob, Ledger, Record, RevisionId, State,
+    Commit, ContentSlot, ContentValue, Date, Glob, Ledger, Moved, Record, RevisionId, ScopeTerm,
+    State,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use closure::{ClosureCandidate, ClosureReason, closure_candidates};
 pub use glob::{GlobError, matches as glob_matches, validate as validate_glob};
+
+// -------------------------------------------------------------------------------------
+// Moved path spaces
+// -------------------------------------------------------------------------------------
+
+/// The globs a scope or watch covers: the original, then the target of the longest
+/// matching `moved` declaration.
+///
+/// This is the one helper every consumer of a record's scope or watches goes through.
+/// With no `moved` declarations it returns exactly the original glob, so a project
+/// without one behaves and prints identically to before (D-052).
+#[must_use]
+pub fn covered_globs(moved: &[Moved], glob: &Glob) -> Vec<Glob> {
+    let mut out = vec![glob.clone()];
+    let best = moved
+        .iter()
+        .filter(|entry| entry.matches(glob))
+        .max_by_key(|entry| entry.specificity());
+    // One application only: the result is not itself looked up again.
+    if let Some(mapped) = best.and_then(|entry| entry.map(glob))
+        && mapped != *glob
+    {
+        out.push(mapped);
+    }
+    out
+}
+
+/// A record's scope terms with every path term's moved target appended.
+///
+/// `all` and `ref` terms are unchanged; order is original terms first, so a project with
+/// no `moved` declarations produces exactly the input.
+#[must_use]
+pub fn covered_scope(moved: &[Moved], scope: &[ScopeTerm]) -> Vec<ScopeTerm> {
+    let mut out = scope.to_vec();
+    for term in scope {
+        if let ScopeTerm::Path(glob) = term {
+            out.extend(
+                covered_globs(moved, glob)
+                    .into_iter()
+                    .skip(1)
+                    .map(ScopeTerm::Path),
+            );
+        }
+    }
+    out
+}
+
+/// Whether a path is matched by a glob or by that glob's moved target.
+#[must_use]
+pub fn covered_match(moved: &[Moved], glob: &Glob, path: &str) -> bool {
+    covered_globs(moved, glob)
+        .iter()
+        .any(|covered| glob_matches(covered, path))
+}
 
 // -------------------------------------------------------------------------------------
 // Facts
@@ -191,7 +246,7 @@ pub fn derive(
     //    date only says the record is old (`docs/10-freshness-and-git.md` §3).
     let mut stale: Vec<Stale> = Vec::new();
     for record in &watched {
-        let cause = match watch_cause(repository, record, &touches)? {
+        let cause = match watch_cause(repository, record, &touches, &ledger.project.moved)? {
             Some(cause) => Some(cause),
             None => review_after(record)
                 .filter(|date| *date < today)
@@ -231,6 +286,7 @@ fn watch_cause(
     repository: &Repository,
     record: &Record,
     touches: &[Touch],
+    moved: &[Moved],
 ) -> Result<Option<StaleCause>, GitError> {
     let Some(observed) = observed_at(record) else {
         return Ok(None);
@@ -249,29 +305,31 @@ fn watch_cause(
     // Memoised per record: the same commit appears on many touches.
     let mut already: BTreeMap<&Commit, bool> = BTreeMap::new();
     for glob in &globs {
-        for touch in touches {
-            if !glob_matches(glob, &touch.path) {
-                continue;
-            }
-            let contained = match already.get(&touch.commit) {
-                Some(answer) => *answer,
-                None => {
-                    let answer = repository.is_descendant(observed, &touch.commit)?;
-                    already.insert(&touch.commit, answer);
-                    answer
+        for covered in covered_globs(moved, glob) {
+            for touch in touches {
+                if !glob_matches(&covered, &touch.path) {
+                    continue;
                 }
-            };
-            if contained {
-                continue; // the observation already accounts for this commit
+                let contained = match already.get(&touch.commit) {
+                    Some(answer) => *answer,
+                    None => {
+                        let answer = repository.is_descendant(observed, &touch.commit)?;
+                        already.insert(&touch.commit, answer);
+                        answer
+                    }
+                };
+                if contained {
+                    continue; // the observation already accounts for this commit
+                }
+                if !repository.merge_changed_since(&touch.commit, observed, &touch.path)? {
+                    continue; // merge commit preserved the observed branch's exact file
+                }
+                return Ok(Some(StaleCause::Watch {
+                    glob: glob.clone(),
+                    commit: touch.commit.clone(),
+                    path: touch.path.clone(),
+                }));
             }
-            if !repository.merge_changed_since(&touch.commit, observed, &touch.path)? {
-                continue; // merge commit preserved the observed branch's exact file
-            }
-            return Ok(Some(StaleCause::Watch {
-                glob: glob.clone(),
-                commit: touch.commit.clone(),
-                path: touch.path.clone(),
-            }));
         }
     }
     Ok(None)
@@ -288,16 +346,18 @@ fn validate_inputs(
 
     // V-104's other half: a dirty tree makes a clean queue misleading.
     let dirty = repository.working_tree_changes()?;
-    let watched_dirty: BTreeSet<&String> = watched
-        .iter()
-        .flat_map(|r| watches(r))
-        .flat_map(|glob| {
-            dirty
-                .iter()
-                .filter(move |path| glob_matches(&glob, path))
-                .collect::<Vec<_>>()
-        })
-        .collect();
+    let mut watched_dirty: BTreeSet<&String> = BTreeSet::new();
+    for record in watched {
+        for glob in watches(record) {
+            for covered in covered_globs(&ledger.project.moved, &glob) {
+                for path in &dirty {
+                    if glob_matches(&covered, path) {
+                        watched_dirty.insert(path);
+                    }
+                }
+            }
+        }
+    }
     if !watched_dirty.is_empty() {
         out.push(
             Diagnostic::warning(
@@ -495,13 +555,27 @@ pub fn unverifiable_scopes(
             if glob.as_str().starts_with(".agent/scratch") {
                 continue;
             }
-            let reason = if inside_submodule(&submodules, glob.as_str()) {
-                UnverifiableReason::Submodule
-            } else if is_declared_untracked(&ledger.project.untracked, glob.as_str()) {
-                UnverifiableReason::Declared
-            } else if repository.is_ignored(glob.as_str())? {
-                UnverifiableReason::Ignored
-            } else {
+            // A scope covers its original glob and its moved target. It is only a build
+            // fact that git cannot answer for it when every one of those is unverifiable;
+            // one tracked target means git can answer.
+            let mut reasons = Vec::new();
+            for covered in covered_globs(&ledger.project.moved, glob) {
+                let reason = if inside_submodule(&submodules, covered.as_str()) {
+                    Some(UnverifiableReason::Submodule)
+                } else if is_declared_untracked(&ledger.project.untracked, covered.as_str()) {
+                    Some(UnverifiableReason::Declared)
+                } else if repository.is_ignored(covered.as_str())? {
+                    Some(UnverifiableReason::Ignored)
+                } else {
+                    None
+                };
+                reasons.push(reason);
+            }
+            let reason = match reasons.iter().all(Option::is_some) {
+                true => reasons.into_iter().flatten().next(),
+                false => None,
+            };
+            let Some(reason) = reason else {
                 continue;
             };
             out.push(UnverifiableScope {
@@ -564,25 +638,26 @@ pub fn unmatched_watches(
     head: &Commit,
 ) -> Result<Vec<Diagnostic>, GitError> {
     let listing = repository.run_ls_tree(head)?;
+    let moved = &ledger.project.moved;
     // Ask git about every scope glob at once. The per-glob calls below then hit the memo,
     // which on Windows is the difference between one process and one per glob.
-    repository.prime_ignored(
-        sorted_records(ledger)
-            .iter()
-            .filter(|r| asserts_its_scope(r))
-            .flat_map(|record| {
-                record.scope.iter().filter_map(|term| match term {
-                    // Validated first, deliberately. `git check-ignore -- /abs/path/**`
-                    // exits 128 `fatal: Invalid path`, and one such glob anywhere in the
-                    // ledger used to fail this whole function — taking every scope and
-                    // watch diagnostic in the workspace with it, silently.
-                    crate::model::ScopeTerm::Path(glob) if validate_glob(glob).is_ok() => {
-                        Some(glob.as_str())
-                    }
-                    _ => None,
-                })
-            }),
-    );
+    let scope_globs: Vec<String> = sorted_records(ledger)
+        .iter()
+        .filter(|r| asserts_its_scope(r))
+        .flat_map(|record| {
+            record.scope.iter().filter_map(|term| match term {
+                // Validated first, deliberately. `git check-ignore -- /abs/path/**`
+                // exits 128 `fatal: Invalid path`, and one such glob anywhere in the
+                // ledger used to fail this whole function — taking every scope and
+                // watch diagnostic in the workspace with it, silently.
+                crate::model::ScopeTerm::Path(glob) if validate_glob(glob).is_ok() => Some(glob),
+                _ => None,
+            })
+        })
+        .flat_map(|glob| covered_globs(moved, glob))
+        .map(|glob| glob.as_str().to_owned())
+        .collect();
+    repository.prime_ignored(scope_globs.iter().map(String::as_str));
     let submodules = repository.run_ls_tree_submodules(head)?;
     // A glob that matches nothing at HEAD but does match the working tree's changed
     // paths is not dead — its files are new and simply not committed yet. Without
@@ -599,11 +674,16 @@ pub fn unmatched_watches(
             if validate_glob(&glob).is_err() {
                 continue; // AKR-G021 already reported it
             }
-            if !listing_matches(&listing, &glob) {
+            // A watch covers its original glob and its moved target: it is dead only
+            // when neither matches anything.
+            let covered = covered_globs(moved, &glob);
+            if !covered.iter().any(|g| listing_matches(&listing, g)) {
                 // New, uncommitted code is its own code, because it is the one case no
                 // strict check should fail on: the watch is right, and whoever wrote the
                 // files — often another task's working tree — clears it by committing.
-                let uncommitted = changed.iter().any(|path| glob_matches(&glob, path));
+                let uncommitted = covered
+                    .iter()
+                    .any(|g| changed.iter().any(|path| glob_matches(g, path)));
                 out.push(
                     Diagnostic::warning(
                         if uncommitted { codes::G027 } else { codes::G022 },
@@ -644,15 +724,26 @@ pub fn unmatched_watches(
             // Three silences that are not mistakes, and are reported as build facts by
             // [`unverifiable_scopes`] instead: a path the repository ignores, a path
             // inside a submodule, which `ls-tree` never recurses into, and a tree
-            // `project.akr` declares deliberately untracked.
-            if repository.is_ignored(glob.as_str())?
-                || inside_submodule(&submodules, glob.as_str())
-                || is_declared_untracked(&ledger.project.untracked, glob.as_str())
-            {
+            // `project.akr` declares deliberately untracked. A scope covers its moved
+            // target too, so it is only silenced when every covered glob is.
+            let covered = covered_globs(moved, glob);
+            let mut silenced = true;
+            for candidate in &covered {
+                if !(repository.is_ignored(candidate.as_str())?
+                    || inside_submodule(&submodules, candidate.as_str())
+                    || is_declared_untracked(&ledger.project.untracked, candidate.as_str()))
+                {
+                    silenced = false;
+                    break;
+                }
+            }
+            if silenced {
                 continue;
             }
-            if !listing_matches(&listing, glob) {
-                let uncommitted = changed.iter().any(|path| glob_matches(glob, path));
+            if !covered.iter().any(|g| listing_matches(&listing, g)) {
+                let uncommitted = covered
+                    .iter()
+                    .any(|g| changed.iter().any(|path| glob_matches(g, path)));
                 out.push(
                     Diagnostic::warning(
                         codes::G023,
@@ -763,7 +854,7 @@ pub fn impact_of_range(
         if already_stale.contains(&record.id) {
             continue;
         }
-        if let Some(cause) = watch_cause(repository, record, &touches)? {
+        if let Some(cause) = watch_cause(repository, record, &touches, &ledger.project.moved)? {
             newly_stale.push(Stale {
                 id: record.id.clone(),
                 cause,
@@ -893,6 +984,95 @@ mod submodule_tests {
         assert!(!inside_submodule(&submodules, "src/**"));
         // A glob whose first segment is already a wildcard names no literal prefix.
         assert!(!inside_submodule(&submodules, "**/lib.rs"));
+    }
+}
+
+#[cfg(test)]
+mod moved_tests {
+    use super::{covered_globs, covered_scope};
+    use crate::model::{Glob, Moved, ScopeTerm, moved_problems};
+
+    #[test]
+    fn a_prefix_pair_maps_the_prefix_and_keeps_the_remainder() {
+        let moved = [Moved::new(
+            "src/engine/**",
+            "crates/dunwold_sim/src/engine/**",
+        )];
+        assert_eq!(
+            covered_globs(&moved, &Glob::new("src/engine/step.rs"))[1],
+            Glob::new("crates/dunwold_sim/src/engine/step.rs")
+        );
+        // The tree itself, and a glob beneath it, keep their exact remainder.
+        assert_eq!(
+            covered_globs(&moved, &Glob::new("src/engine"))[1],
+            Glob::new("crates/dunwold_sim/src/engine")
+        );
+        assert_eq!(
+            covered_globs(&moved, &Glob::new("src/engine/**/*.rs"))[1],
+            Glob::new("crates/dunwold_sim/src/engine/**/*.rs")
+        );
+        // A sibling sharing the prefix string is not under the tree.
+        assert_eq!(
+            covered_globs(&moved, &Glob::new("src/engineer/x.rs")),
+            vec![Glob::new("src/engineer/x.rs")]
+        );
+    }
+
+    #[test]
+    fn an_exact_from_maps_to_any_path_or_glob() {
+        let moved = [Moved::new("sim/src/step.rs", "sim/src/timestep/**")];
+        assert_eq!(
+            covered_globs(&moved, &Glob::new("sim/src/step.rs"))[1],
+            Glob::new("sim/src/timestep/**")
+        );
+        assert_eq!(
+            covered_globs(&moved, &Glob::new("sim/src/other.rs")),
+            vec![Glob::new("sim/src/other.rs")]
+        );
+    }
+
+    #[test]
+    fn the_longest_from_wins_and_a_result_is_not_mapped_again() {
+        let moved = [
+            Moved::new("src/**", "a/**"),
+            Moved::new("src/engine/**", "b/**"),
+            Moved::new("b/**", "c/**"),
+        ];
+        // Longest `from`, and the result `b/x` is not fed back through `b/** -> c/**`.
+        assert_eq!(
+            covered_globs(&moved, &Glob::new("src/engine/x.rs"))[1],
+            Glob::new("b/x.rs")
+        );
+        assert_eq!(
+            covered_globs(&moved, &Glob::new("src/other.rs"))[1],
+            Glob::new("a/other.rs")
+        );
+    }
+
+    #[test]
+    fn a_scope_keeps_every_original_term_and_appends_moved_paths() {
+        let moved = [Moved::new("sim/**", "engine/**")];
+        let scope = [ScopeTerm::All, ScopeTerm::Path(Glob::new("sim/src/lib.rs"))];
+        assert_eq!(
+            covered_scope(&moved, &scope),
+            vec![
+                ScopeTerm::All,
+                ScopeTerm::Path(Glob::new("sim/src/lib.rs")),
+                ScopeTerm::Path(Glob::new("engine/src/lib.rs")),
+            ]
+        );
+        // With no declarations, the input is returned exactly.
+        assert_eq!(covered_scope(&[], &scope), scope.to_vec());
+    }
+
+    #[test]
+    fn a_duplicate_from_or_a_self_map_is_a_problem() {
+        assert!(moved_problems(&[Moved::new("a/**", "b/**")]).is_empty());
+        assert_eq!(
+            moved_problems(&[Moved::new("a/**", "b/**"), Moved::new("a/**", "c/**"),]).len(),
+            1
+        );
+        assert_eq!(moved_problems(&[Moved::new("a/**", "a/**")]).len(), 1);
     }
 }
 

@@ -189,7 +189,7 @@ second. Three tiers (D-047):
 
 | What is being explained | Where it goes |
 | --- | --- |
-| A line of code | A comment beside it. Never a record. |
+| A module of code | A record scoped to the file, one per module, naming the symbols (`akr why` finds it). A comment only for outside research, a one-line trap, unit or invariant, or functional text. |
 | A step of work: a reason, a parameter choice, a dead end | An entry in the work record's `trace` (§4.10). |
 | A choice that binds the project, or a finding that will be re-read | A `decision` (`context`, `consequences`) or an `observation`. |
 

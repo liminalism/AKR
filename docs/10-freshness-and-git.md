@@ -432,6 +432,14 @@ not suppress unrelated source scopes that share the directory. Configuration
 editing is available through `akr config untracked add/remove` or `akr config
 set --from <file>`; new declarations covering tracked files are refused.
 
+`moved` declarations reconcile a file that changed location without rewriting records.
+Each `moved { from "<glob>" to "<glob>" }` maps one path space: a `/**` pair maps a
+prefix and keeps the remainder, an exact `from` maps to any path or glob, the longest
+`from` wins, and a result is not mapped again. A scope or watch covers both its original
+and its mapped glob in `why`, `context`, `AKR-G022`, `AKR-G023` and staleness; the stored
+records themselves do not change. Edit them with `akr config moved add/remove` or
+`akr config set --from <file>`.
+
 Four, and they are the reason the freshness model can be trusted.
 
 **1. The compiler never declares a record false.** It flags `stale` and `at_risk`, both of

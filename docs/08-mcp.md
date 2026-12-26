@@ -128,6 +128,7 @@ in prose and in these two checks, not in a schema anyone can validate against.
 | `knowledge.secret_get` | read | `akr secret get` | yes |
 | `knowledge.secret_resolve` | read | `akr secret resolve --from` | yes |
 | `knowledge.search` | read | `akr search` | yes |
+| `knowledge.why` | read | `akr why` | yes |
 | `knowledge.start` | read | `akr start` | yes |
 | `knowledge.explain` | read | `akr explain` | yes |
 | `knowledge.get` | read | `akr get` | yes |
@@ -193,7 +194,11 @@ write.
 `knowledge.config_edit` takes `action`: `replace` with a complete `configuration`
 string, or `add_untracked` / `remove_untracked` with an exact `path` glob. It uses
 the CLI's configuration pipeline and cannot bypass validation. Run `akr build`
-afterwards.
+afterwards. A `moved` block is edited with `akr config moved add <from> <to>` /
+`remove <from>`: a `/**` pair maps a prefix and keeps the remainder, an exact `from`
+maps to any path or glob, the longest `from` wins, and a result is not mapped again.
+Scopes and watches cover both their original and mapped globs; stored records do not
+change.
 
 Evidence payloads accept `capture` with a nonempty `summary`. The file is streamed
 into SHA-256 and a byte count appended to the observation summary; no raw bytes
@@ -268,6 +273,20 @@ Before returning results, search refreshes a missing or stale disposable index f
 currently loaded ledger. Successful responses therefore carry `index_stale: false`.
 Under `--no-rebuild`, a needed refresh is refused with `AKR-I031` and the cache remains
 untouched.
+
+### `knowledge.why`
+
+```jsonc
+// input
+{ "path": "crates/akr-core/src/context/mod.rs", // required
+  "all": false,                                  // optional; include dead states and evidence
+  "limit": 20 }                                  // optional, default 20
+```
+
+Lists the records whose scope or `watches` cover a repository file, in the order
+`akr why` uses: exact paths before narrower globs, then policy, observation, milestone,
+work, others. Dead states and evidence are hidden and counted unless `all`. A path with
+no match returns an empty list, not an error.
 
 ### `knowledge.get`
 
