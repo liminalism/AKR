@@ -149,6 +149,15 @@ pub enum Command {
         /// The exact declared glob.
         path: String,
     },
+    /// Edit a single `moved` declaration.
+    ConfigMoved {
+        /// Whether to add rather than remove.
+        add: bool,
+        /// The path space as records wrote it.
+        from: String,
+        /// Where it lives now; required when adding.
+        to: Option<String>,
+    },
     /// Print help and exit 0.
     Help,
     /// Print one command's help and exit 0: `akr <command> --help`.
@@ -219,6 +228,15 @@ pub enum Command {
     WhyCurrent {
         /// The reference.
         reference: String,
+    },
+    /// List the records that govern a repository file.
+    Why {
+        /// A repo-relative path.
+        path: String,
+        /// Include dead-state heads and evidence records.
+        all: bool,
+        /// Maximum records to print.
+        limit: Option<usize>,
     },
     /// Report what depends on a record, or what a commit range invalidates.
     Impact {
@@ -785,7 +803,13 @@ impl Command {
     pub const fn needs_git_facts(&self) -> bool {
         !matches!(
             self,
-            Self::Search { .. } | Self::ExportSearch { .. } | Self::ConfigShow
+            Self::Search { .. }
+                | Self::ExportSearch { .. }
+                | Self::ConfigShow
+                // `why` answers from the ledger alone. Marking a record stale is a full
+                // freshness derivation over git history, and a path listing that takes
+                // seconds to print would be worse than one without `[STALE]`.
+                | Self::Why { .. }
         )
     }
 
@@ -796,9 +820,10 @@ impl Command {
             Self::SecretPut { .. } => "secret put".to_owned(),
             Self::SecretGet { .. } => "secret get".to_owned(),
             Self::SecretResolve { .. } => "secret resolve".to_owned(),
-            Self::ConfigShow | Self::ConfigSet { .. } | Self::ConfigUntracked { .. } => {
-                "config".to_owned()
-            }
+            Self::ConfigShow
+            | Self::ConfigSet { .. }
+            | Self::ConfigUntracked { .. }
+            | Self::ConfigMoved { .. } => "config".to_owned(),
             Self::Help => "help".to_owned(),
             Self::HelpFor { .. } => "help".to_owned(),
             Self::Version => "version".to_owned(),
@@ -810,6 +835,7 @@ impl Command {
             Self::Get { .. } => "get".to_owned(),
             Self::Explain { .. } => "explain".to_owned(),
             Self::WhyCurrent { .. } => "why-current".to_owned(),
+            Self::Why { .. } => "why".to_owned(),
             Self::Impact { .. } => "impact".to_owned(),
             Self::ReviewQueue { .. } => "review-queue".to_owned(),
             Self::Lock { .. } => "lock".to_owned(),
@@ -940,6 +966,7 @@ pub const COMMANDS: &[&str] = &[
     "context",
     "impact",
     "why-current",
+    "why",
     "explain",
     "review-queue",
     "import",
@@ -1198,10 +1225,20 @@ fn parse_command(
                     path: tail[2].clone(),
                 }
             }
+            "moved" if tail.len() == 4 && tail[1] == "add" => Command::ConfigMoved {
+                add: true,
+                from: tail[2].clone(),
+                to: Some(tail[3].clone()),
+            },
+            "moved" if tail.len() == 3 && tail[1] == "remove" => Command::ConfigMoved {
+                add: false,
+                from: tail[2].clone(),
+                to: None,
+            },
             _ => {
                 return Err(UsageError::new(
                     "AKR-C004",
-                    "use `akr config show`, `akr config set --from <file>`, or `akr config untracked add|remove <glob>`",
+                    "use `akr config show`, `akr config set --from <file>`, `akr config untracked add|remove <glob>`, or `akr config moved add <from> <to>` / `remove <from>`",
                 ));
             }
         },
@@ -1336,6 +1373,23 @@ fn parse_command(
                 reference: need(0, "a reference")?,
             }
         }
+        "why" => {
+            known_flags(&["--all", "--limit"])?;
+            let limit = match option_value(tail, "--limit") {
+                Some(text) => Some(text.parse().map_err(|_| {
+                    UsageError::new(
+                        "AKR-C004",
+                        format!("--limit: {text:?} is not a non-negative integer"),
+                    )
+                })?),
+                None => None,
+            };
+            Command::Why {
+                path: need(0, "a repository path")?,
+                all: flag_set("--all"),
+                limit,
+            }
+        }
         "impact" => {
             known_flags(&["--git-diff", "--depth"])?;
             let git_diff = option_value(tail, "--git-diff");
@@ -1362,9 +1416,8 @@ fn parse_command(
             let stale_only = flag_set("--stale-only");
             let at_risk_only = flag_set("--at-risk-only");
             let closure_only = flag_set("--closure-only");
-            let active_filters = usize::from(stale_only)
-                + usize::from(at_risk_only)
-                + usize::from(closure_only);
+            let active_filters =
+                usize::from(stale_only) + usize::from(at_risk_only) + usize::from(closure_only);
             if active_filters > 1 {
                 return Err(UsageError::new(
                     "AKR-C005",
@@ -3078,7 +3131,7 @@ pub fn help_for(name: &str) -> Option<String> {
     }
     let text = match name {
         "config" => {
-            "akr config show\nakr config set --from <file>\nakr config untracked add|remove <glob>\n\nRead or edit .akr/project.akr through the locked write pipeline.\nset accepts a complete AKR project file; records and project renames are refused.\nUntracked edits preserve other declarations. Invalid edits write nothing.\nRun `akr build` after changing configuration.\n"
+            "akr config show\nakr config set --from <file>\nakr config untracked add|remove <glob>\nakr config moved add <from> <to>\nakr config moved remove <from>\n\nRead or edit .akr/project.akr through the locked write pipeline.\nset accepts a complete AKR project file; records and project renames are refused.\nUntracked and moved edits preserve other declarations. Invalid edits write nothing.\nRun `akr build` after changing configuration.\n"
         }
         "init" => {
             "akr init [--project <name>] [--namespace <name> ...] [--no-hooks]\n\
@@ -3326,6 +3379,28 @@ pub fn help_for(name: &str) -> Option<String> {
              \n\
              Explains a head resolution and a freshness verdict: the supersession chain,\n\
              the lock entry, and the propagation path when the record is at risk.\n"
+        }
+        "why" => {
+            "akr why <path> [--all] [--limit <n>]\n\
+             \n\
+             Lists the records that govern a repository file: a record matches when one\n\
+             of its scope path terms or watches globs matches <path>. Exact scope paths\n\
+             come first, then exact watches, then globs (narrower before broader), and\n\
+             within a class by kind (decision, policy, observation, milestone, work, the\n\
+             rest, evidence last) and key.\n\
+             \n\
+             <path> is repo-relative; backslashes, a leading ./ and an absolute path\n\
+             inside the workspace are accepted, and the file need not exist.\n\
+             \n\
+             By default only head revisions in a live state are shown, evidence is left\n\
+             out, and the counts say how many. --all includes them. The output is capped\n\
+             at 20 records unless --limit says otherwise; the total and the number cut\n\
+             are always printed. [STALE] is not shown: marking a record stale is a full\n\
+             freshness derivation, too expensive for a path listing.\n\
+             \n\
+             FLAGS\n\
+             \x20   --all              include dead-state heads and evidence records\n\
+             \x20   --limit <n>        maximum records to print (default 20)\n"
         }
         "explain" => {
             "akr explain <code> | <rule> | <kind>\n\
@@ -3771,7 +3846,7 @@ pub fn help() -> String {
         ("init", "scaffold a workspace"),
         (
             "config",
-            "read or edit project configuration; show, set, untracked",
+            "read or edit project configuration; show, set, untracked, moved",
         ),
         ("fmt", "canonically format, or --check"),
         (
@@ -3796,6 +3871,7 @@ pub fn help() -> String {
             "why-current",
             "explain a head resolution and a freshness verdict",
         ),
+        ("why", "which records govern a file"),
         ("explain", "print a code, rule, or record-kind schema"),
         ("review-queue", "list the stale and at-risk records"),
         ("import", "draft proposed records from a legacy document"),

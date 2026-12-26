@@ -181,6 +181,7 @@ pub fn call_id_at(
         ToolId::SourceDependents => source_dependents(root, arguments),
         ToolId::SourceFinalize => source_finalize(root, arguments),
         ToolId::Impact => impact_at(root, arguments, today),
+        ToolId::Why => why(root, arguments),
         ToolId::Validate => validate_at(root, arguments, today),
         ToolId::Propose => propose(root, arguments),
         ToolId::ProposeMany => propose_many(root, arguments),
@@ -865,8 +866,30 @@ fn impact_at(
     }
 }
 
-/// `knowledge.validate` — §3's `{ok, diagnostics, counts}`.
-///
+/// `knowledge.why` — the records that govern a repository file.
+fn why(root: &Path, arguments: &Value) -> Result<ToolResult, ToolError> {
+    let limit = match arguments.get("limit") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(
+            value
+                .as_integer()
+                .and_then(|number| usize::try_from(number).ok())
+                .ok_or_else(|| {
+                    ToolError::new("AKR-C004", "`limit` must be a non-negative integer")
+                })?,
+        ),
+    };
+    run_read(
+        root,
+        Command::Why {
+            path: required_str(arguments, "path")?.to_owned(),
+            all: flag(arguments, "all"),
+            limit,
+        },
+    )
+}
+
+/// `knowledge.validate` — §3's `{ok, diagnostics, counts}`.///
 /// The one read tool whose payload is not the command's `result` verbatim: `akr check`
 /// reports the pipeline's stage counts, and an agent wants a verdict. Both are computed
 /// from the same [`Output`], so they cannot disagree.
@@ -957,10 +980,17 @@ fn config_edit(root: &Path, arguments: &Value) -> Result<ToolResult, ToolError> 
         "remove_untracked" => {
             akr_core::ops::ProjectEdit::RemoveUntracked(required_str(arguments, "path")?.to_owned())
         }
+        "add_moved" => akr_core::ops::ProjectEdit::AddMoved {
+            from: required_str(arguments, "from")?.to_owned(),
+            to: required_str(arguments, "to")?.to_owned(),
+        },
+        "remove_moved" => akr_core::ops::ProjectEdit::RemoveMoved {
+            from: required_str(arguments, "from")?.to_owned(),
+        },
         _ => {
             return Err(ToolError::new(
                 "AKR-C004",
-                "action must be replace, add_untracked, or remove_untracked",
+                "action must be replace, add_untracked, remove_untracked, add_moved, or remove_moved",
             ));
         }
     };

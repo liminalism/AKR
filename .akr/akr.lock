@@ -2,11 +2,10 @@ akr-lock 0.1
 project akr
 
 build {
-    tool "akr 0.8.5"
+    tool "akr 0.10.0"
     grammar "0.1"
     vocabulary "0.3"
-    commit git:14cfca0e0d2589d05d02d17bddf3779199733ea4
-    source_graph "sha256:ef24be3d17085b7bea64947908194cb73e2b7972787d74e5f24797811eb11e98"
+    source_graph "sha256:46e55e78640578aaec19ddb1e66b67f25257534bf7e1e553a52ddc511bc321ea"
 }
 
 source ".akr/project.akr" {
@@ -50,8 +49,8 @@ source ".akr/records/akr/requirements.akr" {
 }
 
 source ".akr/records/akr/work.akr" {
-    hash "sha256:da319467f543641c6388ec883b9809426c8d215a406406ec0e36203d2ed3f18a"
-    records 91
+    hash "sha256:03bcbac8f499bdb31c07c428760a41e8fe899213d797140607c14cc7300d84c1"
+    records 92
 }
 
 resolution @akr.assessment.papercut-reconciliation-2026-08-27/1 {

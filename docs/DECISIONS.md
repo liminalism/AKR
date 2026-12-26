@@ -2105,9 +2105,14 @@ sentence inside, detached from the work it explains, and D-032's argument agains
 5. **Read where reasoning is needed.** The context bundle renders a work record's `trace`,
    and a decision's `context` and `consequences`, which it previously omitted.
 
-**Granularity.** A line of code is explained by a comment beside it. A step of work is a
-trace entry. A choice that binds the project is a `decision`; a finding that will be
-re-read is an `observation`. The trace is the middle tier and nothing else.
+**Granularity.** Code is read mostly by agents, so a comment is kept only when it cites
+outside research, states in one line a trap, unit or invariant an editor could break, or
+is functional (directives, help text, markers). Everything else that explains goes in the
+ledger, one record per module scoped to the file, with symbol names in the text, found
+with `akr why`. A `// why: @key` tag may mark the spot where an edit could break a recorded
+choice; it moves with the code, so line anchors are not needed. A step of work is a trace
+entry. A choice that binds the project is a `decision`; a finding that will be re-read is
+an `observation`. The trace is the middle tier and nothing else.
 
 **Honored by.** `spec/tables/vocabulary.json`, `crates/akr-core/src/model/kind.rs`,
 `crates/akr-core/src/resolve/source.rs`, `crates/akr-core/src/ops`,
@@ -2299,3 +2304,66 @@ may remove.
 **Honored by.** `crates/akr-core/src/context`, `crates/akr-cli/src/commands.rs`,
 `crates/akr-mcp/src/budget.rs`, `crates/akr-mcp/src/tools.rs`,
 `docs/09-context-assembly.md` §3, §6, §9, `spec/diagnostics/codes-runtime.md`.
+
+---
+
+## D-052 — A file can be asked why, and moved paths are declared once
+
+*Addition, 2026-12-26.*
+
+**Question.** A record's authority is carried by its `scope` and by the `watches` globs
+that make it go stale, but nothing answered the question an agent has on opening a file:
+which records govern this path? Grepping `.akr/records/` is forbidden and unscoped, and
+`context` needs a planning key first. Separately, a file that moves leaves every record
+naming its old path pointing at nothing; the choice was to rewrite sealed records or to
+leave stale witnesses behind.
+
+**Resolution.** `akr why <path>` (MCP `knowledge.why` with `path`, `all`, `limit`) lists
+the records whose scope or `watches` cover a repository file. Exact paths come first,
+then narrower globs; within that decision, policy, observation, milestone, work, others.
+Dead states and evidence are hidden and counted unless `--all`; the default limit is 20;
+no match exits 0.
+
+`project.akr` gains one `moved { from "<glob>" to "<glob>" }` block per move, edited with
+`akr config moved add <from> <to>` and `akr config moved remove <from>`. A `/**` pair maps
+a prefix and keeps the remainder; an exact `from` maps to any path or glob; the longest
+`from` wins; results are not mapped again. A scope or watch covers both its original and
+its mapped glob in `why`, `context`, `AKR-G022`, `AKR-G023` and staleness. Stored records
+do not change.
+
+**Why declare rather than rewrite.** A move is a fact about the tree, not a change of
+intent. Rewriting a sealed record's scope would mint revisions for every record that ever
+mentioned the path, change their hashes, and put their acceptance back in question. One
+declaration maps both directions of the same fact, and removing it restores the old
+reading.
+
+**Honored by.** `docs/07-cli.md`, `docs/08-mcp.md`, `docs/10-freshness-and-git.md`,
+`AGENTS.md`, and the shared path matcher behind `why`, `context`, `AKR-G022`, `AKR-G023`
+and staleness.
+
+---
+
+## D-053 — Explanation lives in the ledger, not in comments
+
+*Addition, 2026-12-26. Amends D-047.*
+
+**Question.** D-047 said a line of code is explained by a comment beside it. Code is now
+read mostly by agents, and a comment beside one line explains the line, not the module: it
+does not go stale with a scope, cannot be found by a query, and is invisible to the next
+agent unless it opens that file. The explanations that mattered were being written where
+the ledger could not see them.
+
+**Resolution.** A comment is kept only when it cites outside research, states in one line
+a trap, unit or invariant an editor could break, or is functional (directives, help text,
+markers). Everything else that explains goes in the ledger: one record per module, scoped
+to the file, with symbol names in the text, found with `akr why`. Where an edit could break
+a recorded choice, a tag `// why: @key` may stay in the code; it moves with the code, so
+line anchors are not needed. D-047's Granularity paragraph now states this rule.
+
+**Why this is not weaker.** The comment was never reviewed, linked or expired; the
+record is scoped, searchable, and goes stale when the file moves. The tag keeps the one
+thing a comment did better — proximity to the code it protects — without making the
+comment the explanation.
+
+**Honored by.** `docs/02-data-model.md` §3.3, `AGENTS.md`, `scripts/agent-section.md`,
+`docs/07-cli.md` (`akr why`), `docs/08-mcp.md` (`knowledge.why`).

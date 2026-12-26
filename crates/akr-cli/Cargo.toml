@@ -27,6 +27,14 @@ path = "tests/writes.rs"
 name = "search_degraded"
 path = "tests/search_degraded.rs"
 
+[[test]]
+name = "moved"
+path = "tests/moved.rs"
+
+[[test]]
+name = "why"
+path = "tests/why.rs"
+
 # No runtime dependencies of its own. Argument parsing and JSON writing are both small
 # enough to own outright, and `docs/13-implementation-roadmap.md` §4 keeps the dependency
 # list short deliberately. SQLite arrives through `akr-core`'s stage E, not through here.

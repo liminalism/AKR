@@ -50,6 +50,8 @@ pub enum ToolId {
     SourceFinalize,
     /// `knowledge.impact`
     Impact,
+    /// `knowledge.why`
+    Why,
     /// `knowledge.validate`
     Validate,
     /// `knowledge.propose`
@@ -129,6 +131,7 @@ impl ToolId {
             Self::SourceDependents => "knowledge.source_dependents",
             Self::SourceFinalize => "knowledge.source_finalize",
             Self::Impact => "knowledge.impact",
+            Self::Why => "knowledge.why",
             Self::Validate => "knowledge.validate",
             Self::Propose => "knowledge.propose",
             Self::ProposeMany => "knowledge.propose_many",
@@ -326,6 +329,14 @@ pub const TOOLS: &[Tool] = &[
         name: ToolId::Impact.name(),
         description: "What rests on a record, or what a commit range would invalidate. Call \
                       before proposing a supersession.",
+        writes: false,
+    },
+    Tool {
+        id: ToolId::Why,
+        name: ToolId::Why.name(),
+        description: "Why a repository file is the way it is: the records whose scope or \
+                      watches govern it, most specific first. --all includes dead-state \
+                      heads and evidence.",
         writes: false,
     },
     Tool {
@@ -646,7 +657,13 @@ pub fn input_schema_for(id: ToolId) -> Value {
                     "action",
                     enumeration(
                         "The configuration operation.",
-                        &["replace", "add_untracked", "remove_untracked"],
+                        &[
+                            "replace",
+                            "add_untracked",
+                            "remove_untracked",
+                            "add_moved",
+                            "remove_moved",
+                        ],
                     ),
                 ),
                 (
@@ -657,6 +674,11 @@ pub fn input_schema_for(id: ToolId) -> Value {
                     "path",
                     string("add_untracked/remove_untracked: exact declared path glob."),
                 ),
+                (
+                    "from",
+                    string("add_moved/remove_moved: the path space as records wrote it."),
+                ),
+                ("to", string("add_moved: where that path space lives now.")),
             ],
             &["action"],
         ),
@@ -877,6 +899,23 @@ pub fn input_schema_for(id: ToolId) -> Value {
             ],
             &[],
         ),
+        ToolId::Why => object(
+            vec![
+                (
+                    "path",
+                    string(
+                        "A repo-relative path. Backslashes, a leading ./ and an absolute \
+                         path inside the workspace are accepted; the file need not exist.",
+                    ),
+                ),
+                (
+                    "all",
+                    boolean("Include dead-state heads and evidence records. Default false."),
+                ),
+                ("limit", integer("Maximum records to return. Default 20.")),
+            ],
+            &["path"],
+        ),
         ToolId::Validate => object(
             vec![
                 (
@@ -1039,7 +1078,9 @@ pub fn input_schema_for(id: ToolId) -> Value {
                                     object(
                                         vec![(
                                             "signoff",
-                                            string("Manual signoff note (creates manual pass evidence)."),
+                                            string(
+                                                "Manual signoff note (creates manual pass evidence).",
+                                            ),
                                         )],
                                         &["signoff"],
                                     ),

@@ -21,7 +21,7 @@ mod render;
 
 pub use render::{render_json, render_text};
 
-use crate::freshness::{observed_at, watches};
+use crate::freshness::{covered_globs, covered_scope, observed_at, watches};
 use crate::graph::sorted_records;
 use crate::model::{
     Class, ContentSlot, ContentValue, Glob, Kind, Ledger, Record, Relation, RevisionId, ScopeTerm,
@@ -511,6 +511,7 @@ pub fn assemble(
     // candidate against them.
     let request_scope = request.scope();
     let parents = ledger.part_of_index();
+    let moved = &ledger.project.moved;
 
     // -- step 3: work items ------------------------------------------------------------
     let mut work: Vec<&Record> = Vec::new();
@@ -523,8 +524,12 @@ pub fn assemble(
                 .iter()
                 .any(|parent| parent.key == plan.id.key)
         });
-        let in_paths =
-            !request.paths.is_empty() && scopes_overlap(&record.scope, &request_scope, &parents);
+        let in_paths = !request.paths.is_empty()
+            && scopes_overlap(
+                &covered_scope(moved, &record.scope),
+                &request_scope,
+                &parents,
+            );
         if under_goal || under_plan || in_paths {
             work.push(record);
         }
@@ -562,7 +567,17 @@ pub fn assemble(
         .iter()
         .filter(|r| r.kind.class() == Class::Normative && r.is_live() && !is_archived(r))
         .filter(|r| model.is_head(&r.id))
-        .filter(|r| in_scope(model, r, &organisational, request, &request_scope, &parents))
+        .filter(|r| {
+            in_scope(
+                model,
+                r,
+                &organisational,
+                request,
+                &request_scope,
+                &parents,
+                moved,
+            )
+        })
         .collect();
     normative.sort_by(|a, b| (normative_rank(a.kind), &a.id).cmp(&(normative_rank(b.kind), &b.id)));
     for record in normative {
@@ -691,10 +706,15 @@ pub fn assemble(
                 continue;
             }
             let by_path = !request.paths.is_empty()
-                && (scopes_overlap(&record.scope, &request_scope, &parents)
-                    || watches(record)
+                && (scopes_overlap(
+                    &covered_scope(moved, &record.scope),
+                    &request_scope,
+                    &parents,
+                ) || watches(record).iter().any(|glob| {
+                    covered_globs(moved, glob)
                         .iter()
-                        .any(|glob| glob_overlaps(glob, &request.paths)));
+                        .any(|g| glob_overlaps(g, &request.paths))
+                }));
             let by_ref_scope = record.scope.iter().any(|term| match term {
                 ScopeTerm::Ref(reference) => ledger
                     .resolve(reference)
@@ -1278,6 +1298,7 @@ fn in_scope(
     request: &Request,
     request_scope: &[ScopeTerm],
     parents: &crate::model::PartOfIndex,
+    moved: &[crate::model::Moved],
 ) -> bool {
     let ledger = model.ledger();
     if record.scope.contains(&ScopeTerm::All) {
@@ -1294,7 +1315,8 @@ fn in_scope(
     if by_ref {
         return true;
     }
-    !request.paths.is_empty() && scopes_overlap(&record.scope, request_scope, parents)
+    !request.paths.is_empty()
+        && scopes_overlap(&covered_scope(moved, &record.scope), request_scope, parents)
 }
 
 /// Every record `record` points at by an edge that selects an observation in step 8:

@@ -8,8 +8,8 @@ use super::cst::{Block, BodyItem, File, Item, Slot, Value};
 use crate::diagnostics::{Code, Diagnostic, Label, Severity, SlotRef, Span, Subject, codes as c};
 use crate::model::{
     Acceptance, Check, CheckMethod, Claim, Commit, ContentSlot, ContentValue, Date, Disposition,
-    Glob, Kind, Ledger, LogicalKey, Outcome, Project, Record, Reference, Relation, RevisionId,
-    ScopeTerm, Segment, Source, SourceKind, SourceRole, State,
+    Glob, Kind, Ledger, LogicalKey, Moved, Outcome, Project, Record, Reference, Relation,
+    RevisionId, ScopeTerm, Segment, Source, SourceKind, SourceRole, State, moved_problems,
 };
 use std::collections::BTreeMap;
 
@@ -30,6 +30,7 @@ pub fn lower_file(file: &File, path: &str) -> Lowered {
     let mut out = Lowered::default();
     let mut namespaces = Vec::new();
     let mut untracked = Vec::new();
+    let mut moved = Vec::new();
     for item in &file.items {
         match item {
             Item::Record(record) => {
@@ -57,16 +58,64 @@ pub fn lower_file(file: &File, path: &str) -> Lowered {
                     _ => None,
                 }));
             }
+            // `moved { from "old/**" to "new/**" }` — one block per move. A malformed
+            // block, a duplicate `from`, or a move to itself is refused rather than
+            // silently dropped: the table is what every scope and watch is matched
+            // through, so a half-read one would quietly change what a record governs.
+            Item::Block(block) if block.name == "moved" => match moved_block(block) {
+                Ok(entry) => moved.push(entry),
+                Err(problem) => out.diagnostics.push(project_error(c::cli::C024, problem)),
+            },
             Item::Block(_) => {}
         }
+    }
+    for problem in moved_problems(&moved) {
+        out.diagnostics.push(project_error(c::cli::C024, problem));
     }
     if !namespaces.is_empty() {
         let refs: Vec<&str> = namespaces.iter().map(String::as_str).collect();
         let mut project = Project::new(&file.project, &refs);
         project.untracked = untracked;
+        project.moved = moved;
         out.project = Some(project);
     }
     out
+}
+
+/// One `moved { from "..." to "..." }` block.
+fn moved_block(block: &super::cst::Block) -> Result<Moved, String> {
+    if block.head.is_some() {
+        return Err("a moved block takes no head".to_owned());
+    }
+    let (mut from, mut to) = (None, None);
+    for item in &block.body {
+        let BodyItem::Slot(slot) = item else {
+            return Err("a moved block accepts only from and to".to_owned());
+        };
+        match (slot.name.as_str(), &slot.value) {
+            ("from", Value::Str(text, _)) => from = Some(text.clone()),
+            ("to", Value::Str(text, _)) => to = Some(text.clone()),
+            ("from" | "to", _) => return Err("moved from/to must be quoted globs".to_owned()),
+            (name, _) => return Err(format!("a moved block has no slot `{name}`")),
+        }
+    }
+    match (from, to) {
+        (Some(from), Some(to)) => Ok(Moved::new(&from, &to)),
+        _ => Err("a moved block needs from and to".to_owned()),
+    }
+}
+
+/// A project-level error with no record and therefore no rule identifier.
+fn project_error(code: Code, message: String) -> Diagnostic {
+    Diagnostic {
+        code,
+        severity: Severity::Error,
+        rule: None,
+        message,
+        primary: Label::new(Subject::Ledger),
+        notes: Vec::new(),
+        help: None,
+    }
 }
 
 /// Lowers several files into one ledger.

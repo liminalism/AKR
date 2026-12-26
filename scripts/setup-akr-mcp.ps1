@@ -353,7 +353,7 @@ function Install-AgentSection {
 
     # Match the file's existing line ending rather than imposing one.
     $eol = if ($existing -match "`r`n") { "`r`n" } else { "`n" }
-    $section = (Get-Content -Raw -LiteralPath $AgentSectionFile).TrimEnd("`r", "`n")
+    $section = ([System.IO.File]::ReadAllText($AgentSectionFile)).TrimEnd("`r", "`n")
     $section = ($section -replace "`r`n", "`n") -replace "`n", $eol
     $block = $AgentBegin + $eol + $section + $eol + $AgentEnd
 

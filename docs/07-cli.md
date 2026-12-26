@@ -39,7 +39,7 @@ Commands divide into four groups, and the division is worth internalising:
 
 | Group | Commands | Pipeline | Writes |
 | --- | --- | --- | --- |
-| **Read** | `get`, `search`, `context`, `impact`, `why-current`, `review-queue`, `view`, `explain` | A–E | nothing |
+| **Read** | `get`, `search`, `why`, `context`, `impact`, `why-current`, `review-queue`, `view`, `explain` | A–E | nothing |
 | **Verify** | `check`, `fmt --check` | A–D (+F in memory) | nothing |
 | **Build** | `build`, `fmt`, `lock` | A–F | cache, views, lock, formatted sources |
 | **Write** | `propose`, `revise`, `supersede`, `complete`, `abandon`, `evidence add`, `papercut`, `import`, `init` | A–D, then write | `.akr` source files |
@@ -53,6 +53,8 @@ akr config show
 akr config set --from <file>
 akr config untracked add <glob>
 akr config untracked remove <glob>
+akr config moved add <from> <to>
+akr config moved remove <from>
 ```
 
 `show` (also the default `akr config`) returns the current `project.akr` text;
@@ -71,6 +73,13 @@ assets may share a directory with tracked source. To remove a false declaration:
 akr config untracked remove 'human/**'
 akr build
 ```
+
+`moved add/remove` edits one `moved { from "<glob>" to "<glob>" }` block per move,
+preserving namespaces, defaults, other declarations and their comments. A `/**` pair maps
+a prefix and keeps the remainder; an exact `from` maps to any path or glob; the longest
+`from` wins, and a result is not mapped again. A scope or watch covers both its original
+and its mapped glob in `why`, `context`, `AKR-G022`, `AKR-G023` and staleness. Stored
+records do not change.
 
 Run `akr build` after a configuration change to refresh the lock and projections.
 This is the supported alternative to hand-editing `.akr/project.akr`.
@@ -521,6 +530,21 @@ answer. If `.akr` sources changed since the last index build, search silently re
 the disposable cache before querying it. Successful JSON output therefore carries
 `"index_stale": false`. With `--no-rebuild`, a missing or stale cache is `AKR-I031` and
 remains untouched.
+
+---
+
+### `akr why`
+
+```
+akr why <path> [--all] [--limit N] [--format text|json]
+```
+
+Lists the records whose scope or `watches` cover a repository file. Exact paths come
+first, then narrower globs; within that decision, policy, observation, milestone, work,
+then others.
+
+Dead states and evidence records are hidden and counted unless `--all` is given. The
+default limit is 20; `--limit N` changes it. No match is an empty answer and exits 0.
 
 ---
 

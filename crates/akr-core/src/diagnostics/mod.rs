@@ -494,6 +494,8 @@ pub mod codes {
 
         /// `project.akr` is missing.
         pub const C012: Code = Code::new("AKR-C012");
+        /// A `moved` declaration is invalid.
+        pub const C024: Code = Code::new("AKR-C024");
         /// Write aborted; the result did not validate.
         pub const C031: Code = Code::new("AKR-C031");
         /// The write would modify a sealed revision.
@@ -504,7 +506,7 @@ pub mod codes {
         pub const C034: Code = Code::new("AKR-C034");
 
         /// Every CLI-stage code this crate raises.
-        pub const ALL: &[Code] = &[C012, C031, C032, C033, C034];
+        pub const ALL: &[Code] = &[C012, C024, C031, C032, C033, C034];
     }
 
     /// Codes stage E raises (`docs/06-compiler-pipeline.md` §7).
