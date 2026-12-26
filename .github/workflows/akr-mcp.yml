@@ -1,5 +1,4 @@
-# The MCP server had no CI gate at all until this file: akr-gui.yml's path filters cover
-# akr-cli, akr-core and akr-gui, so a change confined to crates/akr-mcp ran nothing. Three
+# Changes confined to crates/akr-mcp had no CI gate before this workflow. Three
 # wire-protocol defects shipped in that gap. scripts/verify-distribution.sh already warns
 # what that costs — "a check nobody runs is a convention, not a rule" — so the conformance
 # tool is wired in here rather than left for someone to remember.
