@@ -1,5 +1,11 @@
 # Agent protocol
 
+## Verification
+
+Test ledger changes in `akr-core` on disposable fixtures. Check that refused
+writes leave records and lock unchanged. Compare CLI and MCP results for
+the same request against identical fixture copies.
+
 ## Project knowledge (AKR)
 
 Durable project conclusions and execution state live in `.akr/` as typed
